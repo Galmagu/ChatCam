@@ -19,7 +19,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
  float requestedZoom=1;
  boolean ready(){return cam!=null||(engine!=null&&engine.ready);}
  void switchTo(int next){
-  close();requestedZoom=1;id=next;history.clear();lastTarget=-1;Arrays.fill(grade,0);ev=zoom=0;requestedZoom=1;refresh();open();
+  close();requestedZoom=1;id=next;history.clear();analyzer.clearMode();lastTarget=-1;Arrays.fill(grade,0);ev=zoom=0;requestedZoom=1;refresh();open();
  }
  void toggleRaw(){
   if(options.getBoolean("raw",false)){
@@ -234,12 +234,12 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
  }
  void remember(){
   if(history.size()>=32)history.removeLast();
-  int[] snapshot=Arrays.copyOf(grade,12);snapshot[10]=ev;snapshot[11]=zoom;history.push(snapshot);
+  int[] snapshot=Arrays.copyOf(grade,26);analyzer.snapshot(snapshot);snapshot[10]=ev;snapshot[11]=zoom;history.push(snapshot);
  }
  void undo(){
   if(busy||comparing||!ready())return;
   if(history.isEmpty()){note("이전 설정이 없어요");return;}
-  analyzer.stopLive();int[] old=history.pop();grade=Arrays.copyOf(old,10);ev=old[10];zoom=old[11];adjust(0,0,0,0);
+  analyzer.stopLive();int[] old=history.pop();grade=Arrays.copyOf(old,10);ev=old[10];zoom=old[11];analyzer.restore(old);adjust(0,0,0,0);
  }
  void focus(float x,float y){
   if(!ready()||busy||!bounds.contains(x,y))return;
@@ -317,7 +317,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
   ring=new View(this);ring.setAlpha(0);ring.setBackground(shape(0,0xff94f5d3));frame.addView(ring,dp(48),dp(48));
   chat=new LinearLayout(this);chat.setBackground(shape(0xdb10191a,0x304effce));chat.setPadding(dp(16),0,0,0);
   FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-1,dp(50),80);lp.setMargins(dp(12),0,dp(12),dp(8));frame.addView(chat,lp);
-  input=new EditText(this);input.setSingleLine();input.setBackground(null);input.setHintTextColor(0xffbfcece);input.setHint("조명 번짐 줄여줘");input.setTextSize(16);
+  input=new EditText(this);input.setSingleLine();input.setBackground(null);input.setHintTextColor(0xffbfcece);input.setHint("네온사인 + Natural");input.setTextSize(16);
   input.setImeOptions(6);input.setOnEditorActionListener((v,i,k)->{command();return true;});
   chat.addView(input,new LinearLayout.LayoutParams(0,-2,3));button(chat,"적용",this::command);
   dial=new ZoomDial();
@@ -351,7 +351,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
   z.addView(shutter,dp(76),dp(76));
   button(z,"카메라 전환",()->{
    if(engine!=null&&!busy&&!comparing){switchTo(engine.front?0:1);return;}
-   if(!busy&&!comparing&&Camera.getNumberOfCameras()>0){close();id=(id+1)%Camera.getNumberOfCameras();history.clear();lastTarget=-1;Arrays.fill(grade,0);ev=zoom=0;refresh();open();}
+   if(!busy&&!comparing&&Camera.getNumberOfCameras()>0){close();id=(id+1)%Camera.getNumberOfCameras();history.clear();analyzer.clearMode();lastTarget=-1;Arrays.fill(grade,0);ev=zoom=0;refresh();open();}
   });
   ((LinearLayout.LayoutParams)z.getChildAt(3).getLayoutParams()).weight=2;
   gestures();
@@ -371,7 +371,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
   ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(input.getWindowToken(),0);
   if(s.matches(".*(해상도|프레임|fps|FPS|촬영설정).*")){settings();return;}
   if(s.matches(".*(취소|되돌|이전|아까처럼).*")){undo();return;}
-  if(s.contains("프리셋")){presets();return;}
+  if(s.contains("프리셋")){if(!analyzer.command(s))presets();return;}
   if(s.matches(".*(초기화|리셋|전체초기).*|원래대로|원래|초기")){reset();return;}
   if(analyzer.command(s))return;
   int autoMode=Scene.match(s);
@@ -387,11 +387,11 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
   if(zoom!=result.zoom)msg.add(String.format(Locale.US,"%.2f×",dial.stops.get(result.zoom)/100f));
   logs.event("command "+msg+" limited="+result.limited);lastTarget=result.last;lastDirection=result.sign;
   if(msg.length()==0){note(result.limited?"조절 범위 끝이에요":"이미 같은 설정이에요");return;}
-  analyzer.stopLive();remember();grade=result.values;ev=result.exposure;zoom=result.zoom;
+  analyzer.stopLive();remember();grade=result.values;if(ev!=result.exposure)analyzer.manualExposure();ev=result.exposure;zoom=result.zoom;
   if(lastTarget>=0&&lastTarget<10)selected=lastTarget;
   adjust(0,0,0,0);note(msg.toString());
  }
- void reset(){if(busy||comparing||!ready())return;analyzer.stopLive();remember();lastTarget=-1;Arrays.fill(grade,0);ev=0;zoom=engine==null?0:engine.nearest(1);refresh();adjust(0,0,0,0);}
+ void reset(){if(busy||comparing||!ready())return;remember();analyzer.clearMode();lastTarget=-1;Arrays.fill(grade,0);ev=0;zoom=engine==null?0:engine.nearest(1);refresh();adjust(0,0,0,0);}
  int clamp(int x,int low,int high){return Math.max(low,Math.min(high,x));}
  void adjust(int e,int w,int c,int z){
   if(!ready()||busy)return;
@@ -476,7 +476,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
    new AlertDialog.Builder(this).setTitle(n==0?"사진 크기 · 최대 16 MP":n==1?"지원 미리보기 속도":"선택 가능한 카메라")
     .setItems(titles.toArray(new String[0]),(dlg,k)->{
      if(n!=2)choose(key,values.get(k));
-     else if(id!=k&&!busy){close();id=k;history.clear();ev=zoom=0;open();}
+     else if(id!=k&&!busy){close();id=k;history.clear();analyzer.clearMode();ev=zoom=0;open();}
     }).show();
   }).show();
  }

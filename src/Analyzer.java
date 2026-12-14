@@ -35,9 +35,78 @@ final class Analyzer {
   badge.setTextColor(Color.WHITE);badge.setPadding(2,0,2,0);badge.setSingleLine(true);badge.setTextSize(12);
   controls(frame);row.addView(badge,new LinearLayout.LayoutParams(0,-1,1));badge.setOnClickListener(v->apply(Scene.INFO));
  }
+ int subject,offset;
+ int direction,stable;
+ long lastEvChange;
+ // Change at most one camera step after a sustained scene shift.
+ void followExposure(){
+  CameraEngine cam=a.engine;
+  if(cam==null||subject==0||cam.step<=0||!Float.isFinite(cam.step))return;
+  int wanted=Subject.ev(scene,subject,strength,a.ev-offset,cam.step,cam.exposure.getLower(),cam.exposure.getUpper());
+  int diff=wanted-a.ev;
+  if(Math.abs(diff)*cam.step<.36f){stable=0;return;}
+  if(Integer.signum(diff)!=direction){direction=Integer.signum(diff);stable=0;}
+  if(++stable<3||SystemClock.elapsedRealtime()-lastEvChange<2200)return;
+  stable=0;lastEvChange=SystemClock.elapsedRealtime();
+  a.ev+=direction;offset+=direction;a.adjust(0,0,0,0);
+ }
+ int[] custom=new int[10];
+ TextView subjectButton;
+ String styleName(){return style==3?"내 색감":Looks.names[style];}
+ String title(){return Subject.names[subject]+" · "+styleName()+" "+strength+"%";}
+ void pickSubject(){
+  String[] items=new String[Subject.names.length];
+  for(int i=0;i<items.length;i++)items[i]=Subject.names[i]+"  ·  "+Subject.tips[i];
+  new AlertDialog.Builder(a).setTitle("촬영 모드").setItems(items,(d,n)->select(n,style,strength,null)).show();
+ }
+ void pickCustom(){
+  android.content.SharedPreferences prefs=a.getSharedPreferences("looks",0);
+  ArrayList<String> names=new ArrayList<>(prefs.getAll().keySet());
+  Collections.sort(names);
+  if(names.isEmpty()){a.note("보정 → 프리셋에서 먼저 색감을 저장해 주세요");return;}
+  new AlertDialog.Builder(a).setTitle("저장한 색감과 조합").setItems(names.toArray(new String[0]),(d,n)->{
+   String[] fields=prefs.getString(names.get(n),"").replaceAll("[^0-9,-]","").split(",");
+   if(fields.length!=10)return;
+   int[] data=new int[10];for(int i=0;i<10;i++)data[i]=Integer.parseInt(fields[i]);
+   select(subject,3,strength,data);
+  }).show();
+ }
+ void select(int mode,int look,int power,int[] preset){
+  if(!available()){a.note("화면 분석 후 다시 선택해 주세요");return;}
+  a.remember();
+  if(preset!=null)custom=preset.clone();
+  style=look;subject=mode;strength=power;amount.setProgress(strength);
+  saveOptions();updateLabels();applyLook();
+ }
+ void snapshot(int[] data){
+  data[12]=subject;data[13]=style;data[14]=strength;data[15]=offset;
+  System.arraycopy(custom,0,data,16,10);
+ }
+ void restore(int[] data){
+  subject=data[12];style=data[13];strength=data[14];offset=data[15];
+  System.arraycopy(data,16,custom,0,10);amount.setProgress(strength);saveOptions();updateLabels();
+ }
+ void manualExposure(){offset=0;}
+ void clearMode(){stopLive();subject=0;offset=0;updateLabels();}
+ void applyLook(){
+  stable=0;lastEvChange=SystemClock.elapsedRealtime();
+  float step;int min,max;
+  if(a.engine!=null){step=a.engine.step;min=a.engine.exposure.getLower();max=a.engine.exposure.getUpper();}
+  else{
+   android.hardware.Camera.Parameters p=a.cam.getParameters();
+   step=p.getExposureCompensationStep();min=p.getMinExposureCompensation();max=p.getMaxExposureCompensation();
+  }
+  int baseline=a.ev-offset;
+  int value=Subject.ev(scene,subject,strength,baseline,step,min,max);
+  offset=value-baseline;
+  a.grade=Subject.grade(scene,subject,style,strength,custom);
+  a.ev=value;a.lastTarget=-1;a.adjust(0,0,0,0);
+  String message=title()+String.format(Locale.US," · EV %+.1f",value*step);
+  a.logs.event("smart "+message+" "+scene.summary()+" "+Arrays.toString(a.grade));a.note(message);
+ }
  TextView menu;
  LinearLayout panel;
- TextView[] tabs=new TextView[3];
+ TextView[] tabs=new TextView[4];
  TextView liveButton,percent;
  SeekBar amount;
  int style,strength;
@@ -51,7 +120,7 @@ final class Analyzer {
  void controls(FrameLayout frame){
   style=Scene.clip(a.options.getInt("look",1),0,2);
   strength=Scene.clip(a.options.getInt("strength",100),0,200);
-  menu=item("");menu.setBackground(a.shape(0xeb112626,0x7794f5d3));
+  menu=item("");menu.setSingleLine(false);menu.setMaxLines(2);menu.setTextSize(12);menu.setBackground(a.shape(0xeb112626,0x7794f5d3));
   FrameLayout.LayoutParams side=new FrameLayout.LayoutParams(a.dp(120),a.dp(44),Gravity.END|Gravity.TOP);
   side.setMargins(0,a.dp(12),a.dp(12),0);frame.addView(menu,side);
   panel=new LinearLayout(a);panel.setOrientation(1);
@@ -60,13 +129,14 @@ final class Analyzer {
   panel.setPadding(a.dp(10),a.dp(6),a.dp(10),a.dp(6));panel.setClickable(true);
   FrameLayout.LayoutParams box=new FrameLayout.LayoutParams(-1,-2,Gravity.TOP);
   box.setMargins(a.dp(12),a.dp(62),a.dp(12),0);frame.addView(panel,box);
+  subjectButton=item("");subjectButton.setBackground(a.shape(0xff244143,0));subjectButton.setTextColor(0xffa1f4d9);
+  panel.addView(subjectButton,-1,a.dp(42));subjectButton.setOnClickListener(v->pickSubject());
   LinearLayout styles=a.row(panel);
-  for(int i=0;i<3;i++){
-   final int index=i;tabs[i]=item(Looks.names[i]);
+  for(int i=0;i<4;i++){
+   final int index=i;tabs[i]=item(i==3?"내 색감":Looks.names[i]);
    styles.addView(tabs[i],new LinearLayout.LayoutParams(0,a.dp(40),1));
    tabs[i].setOnClickListener(v->{
-    if(!available())return;
-    style=index;saveOptions();updateLabels();apply(Scene.AUTO);
+    if(index==3)pickCustom();else select(subject,index,strength,null);
    });
   }
   LinearLayout slider=a.row(panel);
@@ -81,7 +151,7 @@ final class Analyzer {
     strength=n;updateLabels();
     if(available())preview(false);
    }
-   public void onStopTrackingTouch(SeekBar bar){tracking=false;saveOptions();a.logs.event("strength "+strength);}
+   public void onStopTrackingTouch(SeekBar bar){tracking=false;saveOptions();if(available())applyLook();a.logs.event("strength "+strength);}
   });
   LinearLayout footer=a.row(panel);
   liveButton=item("");footer.addView(liveButton,new LinearLayout.LayoutParams(0,a.dp(42),1));
@@ -91,16 +161,18 @@ final class Analyzer {
   menu.setOnClickListener(v->panel.setVisibility(panel.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));
   updateLabels();
  }
- void saveOptions(){a.options.edit().putInt("look",style).putInt("strength",strength).apply();}
+ void saveOptions(){a.options.edit().putInt("look",style==3?0:style).putInt("strength",strength).apply();}
  void updateLabels(){
-  for(int i=0;i<3;i++){
+  for(int i=0;i<4;i++){
    tabs[i].setBackground(a.shape(i==style?0xff94f5d3:0,0));
    tabs[i].setTextColor(i==style?0xff082024:Color.WHITE);
   }
   percent.setText(strength+"%");
   liveButton.setText(live?"연속 보정 ON":"연속 보정 OFF");
   liveButton.setTextColor(live?0xff94f5d3:Color.WHITE);
-  menu.setText((live?"● ":"")+Looks.names[style]+" "+strength+"% ▾");
+  subjectButton.setText("촬영 모드    "+Subject.names[subject]+"  ▾");
+
+  menu.setText((live?"● ":"")+Subject.names[subject]+" ▾\n"+styleName()+" "+strength+"%");
   menu.setTextColor(live?0xff94f5d3:Color.WHITE);
  }
  void stopLive(){
@@ -110,14 +182,14 @@ final class Analyzer {
   if(!on){stopLive();return;}
   if(!available()){a.note("분석이 끝나면 다시 눌러 주세요");return;}
   if(!live){a.remember();live=true;a.logs.event("live on");}
-  updateLabels();preview(false);
+  updateLabels();applyLook();
  }
  boolean available(){
   return a.active&&a.ready()&&!a.busy&&!a.comparing&&scene!=null&&
    sampledZoom==a.zoom&&sampledEv==a.ev&&SystemClock.elapsedRealtime()-at<1600;
  }
  void preview(boolean gradual){
-  int[] target=Looks.target(scene,style,strength);
+  int[] target=Subject.grade(scene,subject,style,strength,custom);
   if(gradual)target=Looks.ease(a.grade,target);
   if(!Arrays.equals(a.grade,target)){
    a.grade=target;a.lastTarget=-1;a.refresh();
@@ -126,13 +198,12 @@ final class Analyzer {
  boolean command(String s){
   if(s.matches("연속(자동)?보정(켜|켜줘|시작|on|ON)")){setLive(true);return true;}
   if(s.matches("연속(자동)?보정(꺼|꺼줘|중지|off|OFF)")){setLive(false);return true;}
-  int n=s.matches("(?i)(natural|내추럴|내츄럴)(로|보정|모드)?")?0:
-   s.matches("(?i)(vivid|비비드)(로|보정|모드)?")?1:s.matches("(?i)(film|필름)(으로|보정|모드)?")?2:-1;
-  if(n<0)return false;
-  style=n;updateLabels();saveOptions();apply(Scene.AUTO);return true;
+  int[] command=Subject.parse(s,subject,style,strength);
+  if(command==null)return false;
+  select(command[0],command[1],command[2],null);return true;
  }
  void reset(){
-  firstFrame=0;skipped=0;tracking=false;
+  firstFrame=0;skipped=0;tracking=false;stable=0;
   epoch++;scene=null;next=0;texture=false;badge.setText("분석 중");
  }
  void destroy(){reset();thread.quitSafely();}
@@ -188,11 +259,11 @@ final class Analyzer {
    if(result.high>1)skipped=0;
    if(scene!=null&&now-at<1600&&sampledZoom==zoom&&sampledEv==ev)result=new Scene(scene,result);
    scene=result;at=now;sampledZoom=zoom;sampledEv=ev;
-   if(live&&!tracking&&available())preview(true);
+   if(live&&!tracking&&available()){preview(true);followExposure();}
    String text=result.summary()+"  ›";
    if(!text.contentEquals(badge.getText()))badge.setText(text);
    if(now-lastReport>=6000){
-    lastReport=now;a.logs.event("scene "+result.report().replace('\n',' ')+" sampleMs="+(SystemClock.elapsedRealtime()-now));
+    lastReport=now;a.logs.event("scene "+title()+" live="+live+" "+result.report().replace('\n',' ')+" sampleMs="+(SystemClock.elapsedRealtime()-now));
    }
   });
  }
@@ -203,13 +274,7 @@ final class Analyzer {
    next=0;a.note("분석 중이에요. 잠시 후 다시 눌러 주세요");return;
   }
   if(mode==Scene.INFO){detail(s);return;}
-  if(mode==Scene.AUTO){
-   int[] target=Looks.target(scene,style,strength);
-   if(!Arrays.equals(a.grade,target))a.remember();
-   preview(false);
-   String msg=Looks.names[style]+" "+strength+"% · "+scene.summary();
-   a.logs.event("auto "+msg+" "+Arrays.toString(target));a.note(msg);return;
-  }
+  if(mode==Scene.AUTO){a.remember();applyLook();return;}
   stopLive();
   float step;int min,max;
   if(a.engine!=null){step=a.engine.step;min=a.engine.exposure.getLower();max=a.engine.exposure.getUpper();}
@@ -226,7 +291,7 @@ final class Analyzer {
   if(changes.length()==0){
    a.note(mode==Scene.COLOR&&!s.cast?"색 기준이 될 회색 영역이 부족해요":"현재 장면에서 더 조정할 값이 없어요");return;
   }
-  a.remember();a.lastTarget=mode==Scene.GLARE?4:mode==Scene.SHADOW?5:-1;a.lastDirection=mode==Scene.GLARE?-1:1;a.grade=values;a.ev=ev;a.adjust(0,0,0,0);a.note(changes.toString());
+  a.remember();a.lastTarget=mode==Scene.GLARE?4:mode==Scene.SHADOW?5:-1;a.lastDirection=mode==Scene.GLARE?-1:1;a.grade=values;if(a.ev!=ev)manualExposure();a.ev=ev;a.adjust(0,0,0,0);a.note(changes.toString());
  }
  void detail(Scene s){
   LinearLayout body=new LinearLayout(a);body.setOrientation(1);int pad=a.dp(20);body.setPadding(pad,pad,pad,0);
