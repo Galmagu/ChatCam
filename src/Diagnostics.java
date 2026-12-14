@@ -32,7 +32,8 @@ final class Diagnostics {
   String v="?";
   try{v=c.getPackageManager().getPackageInfo(c.getPackageName(),0).versionName;}catch(Exception ignored){}
   version=v;
-  for(String l:prefs.getString("tail","").split("\n"))if(!l.isEmpty())lines.add(l);
+  if(version.equals(prefs.getString("logVersion","")))
+   for(String l:prefs.getString("tail","").split("\n"))if(!l.isEmpty())lines.add(l);
   Thread.UncaughtExceptionHandler prior=Thread.getDefaultUncaughtExceptionHandler();
   if(prior!=null)Thread.setDefaultUncaughtExceptionHandler((t,e)->{
    try{if(enabled){error("CRASH",e);persist(true);}}finally{prior.uncaughtException(t,e);}
@@ -56,7 +57,7 @@ final class Diagnostics {
   event(b.toString());
  }
  synchronized void persist(boolean force){
-  SharedPreferences.Editor ed=prefs.edit().putString("tail",String.join("\n",lines));
+  SharedPreferences.Editor ed=prefs.edit().putString("logVersion",version).putString("tail",String.join("\n",lines));
   if(force)ed.commit();else ed.apply();
  }
  void frame(){
