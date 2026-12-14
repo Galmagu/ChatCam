@@ -560,10 +560,50 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
  void save(byte[] bytes,int[] paint,int angle,long started){
   save(bytes,paint,angle,started,null,0,saveTicket);
  }
+ boolean neon(Bitmap src,byte[][] frames,int[] a,int[] b,int w,int h){
+  int cols=(w+31)/32,used=0;
+  boolean[] mask=new boolean[cols*((h+31)/32)];
+  int[] rows=new int[w*32];
+  for(int k=1;k<frames.length;k++){
+   Bitmap tmp=BitmapFactory.decodeByteArray(frames[k],0,frames[k].length);
+   frames[k]=null;
+   if(tmp==null)continue;
+   try{
+    if(tmp.getWidth()!=w||tmp.getHeight()!=h)continue;
+    tmp.getPixels(b,0,w,0,0,w,h);
+   }finally{tmp.recycle();}
+   int[] shift=Fusion.align(a,b,w,h);
+   logs.event("HDR shift "+k+" "+Arrays.toString(shift));
+   if(shift==null)continue;
+   int dx=shift[0],dy=shift[1];
+   int rejected=Fusion.motion(a,b,w,h,shift,mask,k);
+   logs.event("HDR motion tiles="+rejected+"/"+mask.length);
+   used++;
+   for(int y0=0;y0<h;y0+=32){
+    int end=Math.min(h,y0+32);
+    src.getPixels(rows,0,w,0,y0,w,end-y0);
+    for(int y=y0;y<end;y++)for(int x=0;x<w;x++){
+     int pos=(y-y0)*w+x,i=y*w+x;
+     if(mask[y0/32*cols+x/32]){rows[pos]=a[i];continue;}
+     if(x+dx<=0||x+dx>=w-1||y+dy<=0||y+dy>=h-1)continue;
+     int j=i+dy*w+dx;
+     if(k==1)rows[pos]=Fusion.pixel(a[i],b[j],1,1);
+     else if(Fusion.y(a[i])<140)rows[pos]=Fusion.shadow(a[i],rows[pos],Fusion.smooth(b,j,w));
+    }
+    src.setPixels(rows,0,w,0,y0,w,end-y0);
+   }
+  }
+  logs.event("HDR aligned="+used+"/"+(frames.length-1));
+  return used>0;
+ }
  boolean fuse(Bitmap src,byte[][] frames,int mode){
   int w=src.getWidth(),h=src.getHeight();
   int[] a=new int[w*h],b=new int[w*h];
   src.getPixels(a,0,w,0,0,w,h);
+  if(mode==1){
+   try{return neon(src,frames,a,b,w,h);}
+   catch(RuntimeException|OutOfMemoryError e){src.setPixels(a,0,w,0,0,w,h);throw e;}
+  }
   int[][] shifts=new int[3][];
   // Both alignments use the untouched anchor.
   for(int i=1;i<=2;i++){
@@ -595,7 +635,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
    if(frames!=null){
     try{fused=fuse(src,frames,mode);}
     catch(Exception|OutOfMemoryError e){logs.error("fusion",e);}
-    finally{frames[1]=frames[2]=null;}
+    finally{Arrays.fill(frames,null);}
     logs.event("fusion mode="+mode+" merged="+fused);
    }
    final String result=fused?(mode==2?"야경 3장 합성":"HDR 합성"):mode!=0?"기준 사진":"사진";

@@ -56,4 +56,37 @@ final class Fusion {
     a[i]=pixel(a[i],b[i+dy*w+dx],mode,index);
    }
  }
+ // Reject tiles with reversed edges or changes inconsistent with exposure.
+ static int motion(int[] a,int[] b,int w,int h,int[] shift,boolean[] mask,int index){
+  int cols=(w+31)/32,dx=shift[0],dy=shift[1],rejected=0;
+  for(int y0=0;y0<h;y0+=32)for(int x0=0;x0<w;x0+=32){
+   int n=0,bad=0,edges=0,rev=0;
+   for(int y=y0+2;y<y0+32&&y<h-4;y+=4)for(int x=x0+2;x<x0+32&&x<w-4;x+=4){
+    if(x+dx<0||x+dx>=w-4||y+dy<0||y+dy>=h-4)continue;
+    int i=y*w+x,j=i+dy*w+dx,l=y(a[i]),v=y(b[j]);n++;
+    if(index==1?v>l+22||v*4+44<l:v+18<l||v>l*5+80)bad++;
+    int u=y(a[i+4])-l,t=y(b[j+4])-v;
+    if(Math.abs(u)>10&&Math.abs(t)>10){edges++;if((u^t)<0)rev++;}
+    u=y(a[i+4*w])-l;t=y(b[j+4*w])-v;
+    if(Math.abs(u)>10&&Math.abs(t)>10){edges++;if((u^t)<0)rev++;}
+   }
+   if(bad*6>n||rev>=3&&rev*4>edges){
+    rejected++;
+    for(int r=Math.max(0,y0/32-1);r<=Math.min((h-1)/32,y0/32+1);r++)
+     for(int c=Math.max(0,x0/32-1);c<=Math.min(cols-1,x0/32+1);c++)mask[r*cols+c]=true;
+   }
+  }
+  return rejected;
+ }
+ static int shadow(int a,int current,int b){
+  int l=y(a),v=y(b);
+  if(v<=y(current)||l>=140||v>5*l+80)return current;
+  int weight=Math.min(192,Math.min((140-l)*2,(255-peak(b))*5));
+  return blend(current,b,weight);
+ }
+ static int smooth(int[] b,int j,int w){
+  int c=b[j],l=y(c);
+  if(Math.abs(y(b[j-1])-l)+Math.abs(y(b[j+1])-l)+Math.abs(y(b[j-w])-l)+Math.abs(y(b[j+w])-l)>32)return c;
+  return blend(c,blend(blend(b[j-1],b[j+1],128),blend(b[j-w],b[j+w],128),128),128);
+ }
 }

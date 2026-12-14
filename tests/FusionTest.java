@@ -23,6 +23,17 @@ public class FusionTest {
   check(Fusion.pixel(gray(40),gray(230),1,2)==gray(40),"motion");
   check(Fusion.pixel(gray(40),gray(230),2,2)==gray(40),"night motion");
   check(Fusion.y(Fusion.pixel(gray(40),gray(48),2,2))==44,"average");
+  Bracket plan=new Bracket(8333700,118,1000,200000000L,49,3200);
+  check(plan.times[3]==125000003L&&plan.iso[0]==59,"S25 sample "+Arrays.toString(plan.times));
+  Bracket limited=new Bracket(8333700,118,1000,40000000L,49,120);
+  check(limited.times[3]==40000000L&&limited.iso[3]==120,"limits");
+  check(Fusion.y(Fusion.shadow(gray(10),gray(25),gray(80)))>60,"deep shadows");
+  check(Fusion.shadow(gray(10),gray(25),gray(235))==gray(25),"moving light");
+  boolean[] mask=new boolean[16];int[] first=new int[128*128],next=first.clone();
+  Arrays.fill(first,gray(90));Arrays.fill(next,gray(45));
+  check(Fusion.motion(first,next,128,128,new int[2],mask,1)==0,"static");
+  for(int j=32;j<64;j++)Arrays.fill(next,j*128+32,j*128+64,gray(200));
+  check(Fusion.motion(first,next,128,128,new int[2],mask,1)==1&&mask[5]&&!mask[15],"moving tile");
   System.out.println("PASS Fusion");
  }
 }
