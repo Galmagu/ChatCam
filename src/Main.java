@@ -211,6 +211,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
  }
  int id,ev,zoom,rotation;
  boolean active,busy;
+ volatile int saveTicket;
  int dp(int v){return Math.round(getResources().getDisplayMetrics().density*v);}
  LinearLayout row(LinearLayout parent){
   LinearLayout r=new LinearLayout(this);
@@ -545,6 +546,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
  }
  boolean scanned;
  void shoot(){
+  if(busy)return;saveTicket++;
   if(engine!=null){engine.shoot();return;}
   if(cam==null){open();return;}
   if(busy)return;
@@ -556,11 +558,47 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
   });}catch(Exception e){logs.error("shoot",e);busy=false;note("촬영 실패");}
  }
  void save(byte[] bytes,int[] paint,int angle,long started){
+  save(bytes,paint,angle,started,null,0,saveTicket);
+ }
+ boolean fuse(Bitmap src,byte[][] frames,int mode){
+  int w=src.getWidth(),h=src.getHeight();
+  int[] a=new int[w*h],b=new int[w*h];
+  src.getPixels(a,0,w,0,0,w,h);
+  int[][] shifts=new int[3][];
+  // Both alignments use the untouched anchor.
+  for(int i=1;i<=2;i++){
+   Bitmap tmp=BitmapFactory.decodeByteArray(frames[i],0,frames[i].length);
+   if(tmp==null)return false;
+   try{
+    if(tmp.getWidth()!=w||tmp.getHeight()!=h)return false;
+    tmp.getPixels(b,0,w,0,0,w,h);
+   }finally{tmp.recycle();}
+   shifts[i]=Fusion.align(a,b,w,h);
+   logs.event("fusion shift "+i+" "+Arrays.toString(shifts[i]));
+   if(shifts[i]==null)return false;
+   if(i==2)Fusion.merge(a,b,w,h,shifts[i],mode,i);
+  }
+  Bitmap tmp=BitmapFactory.decodeByteArray(frames[1],0,frames[1].length);
+  if(tmp==null)return false;
+  try{tmp.getPixels(b,0,w,0,0,w,h);}finally{tmp.recycle();}
+  Fusion.merge(a,b,w,h,shifts[1],mode,1);
+  src.setPixels(a,0,w,0,0,w,h);
+  return true;
+ }
+ void save(byte[] bytes,int[] paint,int angle,long started,byte[][] frames,int mode,int ticket){
   Uri uri=null;ContentResolver resolver=getContentResolver();
   try{
    BitmapFactory.Options opt=new BitmapFactory.Options();opt.inMutable=true;
    Bitmap src=BitmapFactory.decodeByteArray(bytes,0,bytes.length,opt);
    logs.event("decoded "+src.getWidth()+"x"+src.getHeight()+" bytes="+bytes.length);
+   boolean fused=false;
+   if(frames!=null){
+    try{fused=fuse(src,frames,mode);}
+    catch(Exception|OutOfMemoryError e){logs.error("fusion",e);}
+    finally{frames[1]=frames[2]=null;}
+    logs.event("fusion mode="+mode+" merged="+fused);
+   }
+   final String result=fused?(mode==2?"야경 3장 합성":"HDR 합성"):mode!=0?"기준 사진":"사진";
    Matrix m=new Matrix();m.setRotate(src.getWidth()>src.getHeight()?angle:0);
    RectF rect=new RectF(0,0,src.getWidth(),src.getHeight());m.mapRect(rect);m.postTranslate(-rect.left,-rect.top);
    Bitmap dst=src;
@@ -580,10 +618,10 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
     if(!dst.compress(Bitmap.CompressFormat.JPEG,94,out))throw new IOException();
    }
    logs.event("output "+dst.getWidth()+"x"+dst.getHeight());dst.recycle();v.clear();v.put(Media.IS_PENDING,0);resolver.update(uri,v,null,null);
-   logs.event("saved total="+(SystemClock.elapsedRealtime()-started)+"ms");runOnUiThread(()->note("갤러리 · ChatCam에 저장했어요"));
+   logs.event("saved total="+(SystemClock.elapsedRealtime()-started)+"ms");runOnUiThread(()->note(result+" 저장 완료"));
   }catch(Exception|OutOfMemoryError e){logs.error("save",e);
    runOnUiThread(()->note("저장 실패"));if(uri!=null)resolver.delete(uri,null,null);
-  }finally{runOnUiThread(()->busy=false);}
+  }finally{runOnUiThread(()->{if(ticket==saveTicket)busy=false;});}
  }
  void close(){if(analyzer!=null)analyzer.reset();if(engine!=null){requestedZoom=engine.ready?dial.ratio:1;engine.close();engine=null;logs.event("Camera2 close");}view.removeCallbacks(zoomLog);logs.mode="idle";if(cam!=null)logs.event("close");generation++;graded.setVisibility(View.INVISIBLE);comparing=false;if(cam!=null){cam.release();cam=null;}busy=false;}
  public void onRequestPermissionsResult(int r,String[] p,int[] g){if(g.length>0&&g[0]==0)open();else status.setText("앱 설정에서 카메라 권한을 허용해 주세요");}

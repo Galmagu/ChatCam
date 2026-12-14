@@ -138,7 +138,7 @@ final class CameraEngine {
    Long ns=v.get(CaptureResult.SENSOR_EXPOSURE_TIME);
    String lens=v.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID);
    if(lens!=null&&!lens.equals(physical)){physical=lens;app.logs.event("active lens="+lens+" focal="+v.get(CaptureResult.LENS_FOCAL_LENGTH));}
-   if(!app.comparing&&iso!=null&&ns!=null&&ns>0)app.status.setText(String.format(Locale.US,"%.2f×   EV %+.1f\nISO %d   1/%ds",app.dial.ratio,app.ev*step,iso,Math.max(1,Math.round(1e9/ns))));
+   if(pending==null&&!app.comparing&&iso!=null&&ns!=null&&ns>0)app.status.setText(String.format(Locale.US,"%.2f×   EV %+.1f\nISO %d   1/%ds",app.dial.ratio,app.ev*step,iso,Math.max(1,Math.round(1e9/ns))));
   }
  };
  void apply(int delta){
@@ -188,25 +188,96 @@ final class CameraEngine {
   catch(Exception e){app.logs.error("AF",e);}
   finally{live.set(CONTROL_AF_TRIGGER,CONTROL_AF_TRIGGER_IDLE);}
  };
+ int mode,index,base,angle,ticket;
+ int[] targets;
+ byte[][] frames;
+ CaptureRequest settling;
+ int count;
+ final Runnable settled=()->{if(settling!=null)capture();};
  void shoot(){
   if(!ready||app.busy)return;
   app.busy=true;pending=app.grade.clone();started=SystemClock.elapsedRealtime();
-  app.logs.event("shutter "+app.dial.ratio+"x "+Arrays.toString(pending));
+  angle=app.rotation;ticket=app.saveTicket;
+  Scene sc=app.analyzer.scene;
+  mode=app.analyzer.subject;
+  if(mode!=1&&mode!=2&&!(mode==5&&sc!=null&&Subject.glare(sc)>.20))mode=0;
+  if(!app.options.getBoolean("fusion",true))mode=0;
+  base=app.ev;index=0;
+  int low=base,high=base;
+  if(mode==1||mode==5){
+   if(step>0){
+    low=exposure.clamp(base-Math.round(1.7f/step));
+    high=exposure.clamp(base+Math.round(1.5f/step));
+   }
+   if(low>=base||high<=base)mode=0;
+  }
+  targets=new int[]{base,low,high};frames=new byte[3][];
+  app.logs.event("shutter "+app.dial.ratio+"x "+Arrays.toString(pending)+" fusion="+mode+" steps="+Arrays.toString(targets));
+  if(mode!=0){ui.removeCallbacks(unlock);app.note("3장 촬영 · 잠시 움직이지 마세요");}
+  capture();
+ }
+ void bracket(){
+  try{
+   live.set(CONTROL_AE_EXPOSURE_COMPENSATION,targets[index]);
+   count=0;settling=live.build();
+   session.setRepeatingRequest(settling,new CameraCaptureSession.CaptureCallback(){
+    public void onCaptureCompleted(CameraCaptureSession s,CaptureRequest r,TotalCaptureResult v){
+     if(closed||settling!=r)return;
+     Integer state=v.get(CaptureResult.CONTROL_AE_STATE);
+     if(++count>=4&&state!=null&&(state==CONTROL_AE_STATE_CONVERGED||state==CONTROL_AE_STATE_FLASH_REQUIRED))capture();
+    }
+   },ui);
+   ui.postDelayed(settled,700);
+  }catch(Exception e){app.logs.error("bracket",e);failed();}
+ }
+ void capture(){
+  settling=null;ui.removeCallbacks(settled);
+  if(closed||pending==null)return;
+  if(mode!=0)app.status.setText((mode==2?"야경":"HDR")+" "+(index+1)+"/3\n잠시 고정해 주세요");
   try{
    CaptureRequest.Builder b=device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
    common(b);b.addTarget(reader.getSurface());b.set(JPEG_ORIENTATION,0);b.set(JPEG_QUALITY,(byte)96);
-   if(info.getAvailableCaptureRequestKeys().contains(CONTROL_ENABLE_ZSL))b.set(CONTROL_ENABLE_ZSL,true);
+   b.set(CONTROL_AE_EXPOSURE_COMPENSATION,targets[index]);
+   if(mode!=0&&rate!=null)b.set(CONTROL_AE_TARGET_FPS_RANGE,rate);
+   if(info.getAvailableCaptureRequestKeys().contains(CONTROL_ENABLE_ZSL))b.set(CONTROL_ENABLE_ZSL,mode==0);
+   final int shot=index,token=ticket;
    session.capture(b.build(),new CameraCaptureSession.CaptureCallback(){
     public void onCaptureStarted(CameraCaptureSession s,CaptureRequest r,long timestamp,long frame){
      if(!closed&&CameraChoices.playSound(required(),app.options.getBoolean("quiet",false)))sound.play(MediaActionSound.SHUTTER_CLICK);
     }
-    public void onCaptureFailed(CameraCaptureSession s,CaptureRequest r,CaptureFailure f){if(!closed)failed();}
+    public void onCaptureCompleted(CameraCaptureSession s,CaptureRequest r,TotalCaptureResult v){
+     app.logs.event("still "+shot+" EV="+v.get(CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION)+" steps of "+step+" ISO="+v.get(CaptureResult.SENSOR_SENSITIVITY)+" ns="+v.get(CaptureResult.SENSOR_EXPOSURE_TIME));
+    }
+    public void onCaptureFailed(CameraCaptureSession s,CaptureRequest r,CaptureFailure f){
+     if(!closed&&ticket==token&&pending!=null&&shot==index)failed();
+    }
    },ui);
    ui.postDelayed(shotTimeout,6000);
   }catch(Exception e){app.logs.error("capture",e);failed();}
  }
- final Runnable shotTimeout=()->{if(pending!=null)fail("JPEG timeout",null);};
- void failed(){ui.removeCallbacks(shotTimeout);app.busy=false;pending=null;app.note("촬영 실패");}
+ final Runnable shotTimeout=this::timeout;
+ void timeout(){
+  if(pending==null)return;
+  app.logs.event("JPEG timeout");
+  failed();
+  app.close();ui.postDelayed(app::open,350);
+ }
+ void finish(boolean complete){
+  ui.removeCallbacks(shotTimeout);ui.removeCallbacks(settled);settling=null;
+  if(pending==null)return;
+  int[] grade=pending;pending=null;
+  byte[][] data=frames;frames=null;
+  int m=mode,rotation=angle,id=ticket;long begin=started;
+  if(data[0]!=null){
+   if(m!=0&&!closed)app.status.setText("저장 중");
+   app.worker.execute(()->app.save(data[0],grade,rotation,begin,complete&&m!=0?data:null,m,id));
+  }else{app.busy=false;app.note("촬영 실패");}
+  if(!closed&&m!=0){
+   try{live.set(CONTROL_AE_EXPOSURE_COMPENSATION,base);session.setRepeatingRequest(live.build(),meter,ui);releaseFocus();}
+   catch(Exception e){fail("restore",e);}
+  }
+ }
+ void failed(){finish(false);}
  void receive(ImageReader source){
   if(closed)return;
   try(Image image=source.acquireNextImage()){
@@ -214,11 +285,11 @@ final class CameraEngine {
    ui.removeCallbacks(shotTimeout);
    ByteBuffer buffer=image.getPlanes()[0].getBuffer();
    byte[] data=new byte[buffer.remaining()];buffer.get(data);
-   int[] grade=pending;pending=null;
-   int angle=app.rotation;long begin=started;
-   app.logs.event("JPEG received "+(SystemClock.elapsedRealtime()-begin)+"ms");
-   app.worker.execute(()->app.save(data,grade,angle,begin));
-  }catch(Exception e){app.logs.error("reader",e);failed();}
+   frames[index]=data;
+   app.logs.event("JPEG "+index+" received "+(SystemClock.elapsedRealtime()-started)+"ms");
+  }catch(Exception|OutOfMemoryError e){app.logs.error("reader",e);failed();return;}
+  if(mode==0||index==2)finish(true);
+  else{index++;if(mode==2)capture();else bracket();}
  }
  void fail(String reason,Exception error){
   if(closed)return;
@@ -229,7 +300,7 @@ final class CameraEngine {
   ui.postDelayed(app::open,350);
  }
  void close(){
-  closed=true;ready=false;ui.removeCallbacks(deadline);ui.removeCallbacks(unlock);ui.removeCallbacks(shotTimeout);
+  closed=true;ready=false;finish(false);ui.removeCallbacks(deadline);ui.removeCallbacks(unlock);ui.removeCallbacks(shotTimeout);
   if(session!=null)session.close();
   if(device!=null)device.close();
   if(reader!=null)reader.close();
@@ -241,9 +312,10 @@ final class CameraEngine {
   boolean locked=required(),quiet=app.options.getBoolean("quiet",false);
   String[] items={"사진 · "+label(jpeg),"미리보기 · "+(rate==null?"자동":rate+" FPS"),
    "카메라 · "+key,"배율 선택","셔터음 · "+(locked?"기기에서 필수":quiet?"끔":"켬"),
-   "명령 원문 기록 · "+(app.options.getBoolean("raw",false)?"켬":"끔"),"호환 모드로 전환"};
+   "명령 원문 기록 · "+(app.options.getBoolean("raw",false)?"켬":"끔"),"호환 모드로 전환","네온·야경·강한 술병 반사 3장 합성 · "+(app.options.getBoolean("fusion",true)?"켬":"끔")};
   new AlertDialog.Builder(app).setTitle("Camera2 설정").setItems(items,(d,n)->{
    if(closed)return;
+   if(n==7){boolean on=!app.options.getBoolean("fusion",true);app.options.edit().putBoolean("fusion",on).apply();app.note(on?"3장 합성 켬":"한 장 촬영");return;}
    if(n==5){app.toggleRaw();return;}
    if(n==6){app.legacy=true;app.close();app.id=front?1:0;app.zoom=0;app.open();return;}
    if(n==4){
