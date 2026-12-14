@@ -115,5 +115,6 @@ final class Diagnostics {
     .setPositiveButton("삭제",(x,y)->clear()).setNegativeButton("취소",null).show()).show();
   sc.post(()->sc.fullScroll(View.FOCUS_DOWN));
  }
+ synchronized void dropRaw(){lines.removeIf(s->s.contains(" RAW "));persist(false);}
  synchronized void clear(){lines.clear();latest="";persist(false);}
 }
