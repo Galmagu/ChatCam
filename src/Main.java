@@ -107,7 +107,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
  boolean processing;
  long last;
  void refresh(){
-  if(choice!=null){
+  if(choice!=null&&tools.getVisibility()==View.VISIBLE){
    choice.setText(Grade.names[selected]+"  "+(grade[selected]>0?"+":"")+grade[selected]+" ▾");
    slider.setMax(selected<7?200:100);
    slider.setProgress(grade[selected]+(selected<7?100:0));
@@ -169,6 +169,12 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
    }
   }).show();
  }
+ boolean pendingGrade;
+ void updateSlider(){
+  if(pendingGrade)return;
+  pendingGrade=true;
+  view.postOnAnimation(()->{pendingGrade=false;refresh();});
+ }
  void editor(LinearLayout root){
   tools=new LinearLayout(this);tools.setOrientation(1);root.addView(tools,-1,-2);
   LinearLayout line=row(tools);
@@ -182,7 +188,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
    public void onStartTrackingTouch(SeekBar s){remember();}
    public void onStopTrackingTouch(SeekBar s){logs.event("slider "+Grade.names[selected]+"="+grade[selected]);adjust(0,0,0,0);}
    public void onProgressChanged(SeekBar s,int value,boolean user){
-    if(user){grade[selected]=value-(selected<7?100:0);refresh();}
+    if(user){grade[selected]=value-(selected<7?100:0);updateSlider();}
    }
   });
   tools.setVisibility(View.GONE);refresh();
@@ -264,7 +270,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
   view.setOnTouchListener((v,e)->{scale.onTouchEvent(e);tap.onTouchEvent(e);return true;});
  }
  public void onCreate(Bundle b){
-  super.onCreate(b);logs=Diagnostics.get(this);
+  super.onCreate(b);logs=Diagnostics.get(this);options=getSharedPreferences("capture",0);
   LinearLayout root=new LinearLayout(this);root.setOrientation(1);
   root.setBackgroundColor(0xff091214);
   root.setOnApplyWindowInsetsListener((v,i)->{
@@ -273,6 +279,9 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
   status.setText("CHATCAM     /     01");LinearLayout bar=row(root);
   status.setSingleLine();status.setTextSize(12);
   bar.addView(status,new LinearLayout.LayoutParams(0,dp(44),1));
+  Button settingsButton=new Button(this);settingsButton.setText("설정");settingsButton.setPadding(0,0,0,0);
+  settingsButton.setBackgroundColor(0xff163132);settingsButton.setTextColor(0xff94f5d3);
+  settingsButton.setOnClickListener(v->settings());bar.addView(settingsButton,dp(54),dp(48));
   Button logButton=new Button(this);logButton.setText("로그");logButton.setPadding(0,0,0,0);
   logButton.setBackgroundColor(0xff102828);logButton.setTextColor(0xff94f5d3);
   logButton.setOnClickListener(v->logs.show(this));bar.addView(logButton,dp(60),dp(48));
@@ -303,7 +312,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
    boolean show=tools.getVisibility()!=View.VISIBLE;
    tools.setVisibility(show?View.VISIBLE:View.GONE);chat.setVisibility(show?View.GONE:View.VISIBLE);
    ((FrameLayout.LayoutParams)dial.getLayoutParams()).bottomMargin=dp(show?8:66);
-   dial.requestLayout();
+   dial.requestLayout();refresh();
    ((Button)a.getChildAt(0)).setText(show?"채팅":"보정");
   });
   button(a,"실행 취소",this::undo);
@@ -337,13 +346,14 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
   if(busy||comparing||cam==null)return;
   logs.event("command submit");input.setText("");
   ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(input.getWindowToken(),0);
+  if(s.matches(".*(해상도|프레임|fps|FPS|촬영설정).*")){settings();return;}
   if(s.matches(".*(취소|되돌|이전|아까처럼).*")){undo();return;}
   if(s.contains("프리셋")){presets();return;}
   if(s.matches(".*(초기화|리셋|전체초기).*|원래대로|원래|초기")){reset();return;}
   Camera.Parameters p=cam.getParameters();
   Korean result=new Korean(s,grade,ev,p.getExposureCompensationStep(),
      p.getMinExposureCompensation(),p.getMaxExposureCompensation(),zoom,dial.stops,lastTarget,lastDirection);
-  if(!result.found){logs.event("command unmatched");input.setText(original);input.setSelection(original.length());note("예시 · 채도 조금 낮추고 그림자 올려줘");return;}
+  if(!result.found){logs.event("command unmatched");input.setText(original);input.setSelection(original.length());note("인식 실패 · 채도 낮춰 / 2배 확대 / 색온도 30");return;}
   StringJoiner msg=new StringJoiner("  ·  ");
   for(int i=0;i<10;i++)if(grade[i]!=result.values[i])msg.add(Grade.names[i]+" "+result.values[i]);
   if(ev!=result.exposure)msg.add(String.format(Locale.US,"EV %+.1f",result.exposure*p.getExposureCompensationStep()));
@@ -376,7 +386,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
    if(oldZoom==zoom||oldEv!=ev)logs.event("EV="+(ev*p.getExposureCompensationStep())+" grade="+Arrays.toString(grade));
    grade[0]=clamp(grade[0]+20*w,-100,100);grade[2]=clamp(grade[2]+20*c,-100,100);
    refresh();
-   status.setText(String.format(Locale.US,"%.1f×     EV %+.1f     온기 %+d     채도 %+d",ratio,ev*p.getExposureCompensationStep(),grade[0],grade[2]));
+   status.setText(String.format(Locale.US,"%.1f×  EV %+.1f  온기 %+d  채도 %+d",ratio,ev*p.getExposureCompensationStep(),grade[0],grade[2]));
   }catch(Exception ex){logs.error("adjust",ex);note("카메라 설정을 확인해 주세요");}
  }
  double aspect=0.75;
@@ -386,6 +396,74 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
   Matrix m=new Matrix();m.setScale((float)Math.min(1,aspect/a),(float)Math.min(1,a/aspect),view.getWidth()/2f,view.getHeight()/2f);
   m.postTranslate(0,-Math.max(0,(float)(view.getHeight()-view.getWidth()/aspect)/2));bounds.set(0,0,view.getWidth(),view.getHeight());m.mapRect(bounds);view.setTransform(m);graded.setPivotX(0);graded.setPivotY(0);graded.setScaleX(bounds.width()/view.getWidth());graded.setScaleY(bounds.height()/view.getHeight());graded.setTranslationX(bounds.left);graded.setTranslationY(bounds.top);render();
  }
+ SharedPreferences options;
+ boolean fallback;
+ String sizeKey(){return "size"+id;}
+ String rateKey(){return "fps"+id;}
+ static String dims(Camera.Size s){return s.width+"x"+s.height;}
+ static int area(Camera.Size s){return s.width*s.height;}
+ static String label(Camera.Size s){return String.format(Locale.US,"%s  ·  %.1f MP",dims(s),area(s)/1e6);}
+ static int[] fps(Camera.Parameters p,int target){
+  int[] best=null;
+  for(int[] r:p.getSupportedPreviewFpsRange())if(r[1]==target*1000&&(best==null||r[0]>best[0]))best=r;
+  return best;
+ }
+ void choose(String key,String value){
+  if(cam==null||busy)return;
+  logs.event("request "+key+"="+value);
+  options.edit().putString(key,value).apply();close();open();
+ }
+ void settings(){
+  if(busy){note("저장 후 다시 시도해 주세요");return;}
+  if(cam==null){open();return;}
+  Camera.Parameters p=cam.getParameters();
+  int[] range=new int[2];p.getPreviewFpsRange(range);
+  String[] menu={"사진  ·  "+label(p.getPictureSize()),"미리보기  ·  "+range[0]/1000+"–"+range[1]/1000+" FPS","카메라 선택  ·  "+id};
+  new AlertDialog.Builder(this).setTitle("촬영 설정").setItems(menu,(d,n)->{
+   ArrayList<String> titles=new ArrayList<>(),values=new ArrayList<>();
+   String key=n==0?sizeKey():rateKey();
+   if(n==0){
+    titles.add("자동  ·  12 MP 우선");values.add("");
+    List<Camera.Size> sizes=new ArrayList<>(p.getSupportedPictureSizes());
+    sizes.sort((a,b)->Integer.compare(area(b),area(a)));
+    for(Camera.Size size:sizes)if(area(size)<=16000000){
+     titles.add(label(size));values.add(dims(size));
+    }
+   }else if(n==1){
+    titles.add("자동");values.add("0");
+    for(int rate:new int[]{30,60}){
+     int[] r=fps(p,rate);
+     if(r!=null){titles.add((r[0]==r[1]?"":"최대 ")+rate+" FPS");values.add(""+rate);}
+    }
+   }else{
+    for(int i=0;i<Camera.getNumberOfCameras();i++){
+     Camera.CameraInfo info=new Camera.CameraInfo();Camera.getCameraInfo(i,info);
+     titles.add((info.facing==0?"후면":"전면")+"  ·  "+i);
+    }
+   }
+   new AlertDialog.Builder(this).setTitle(n==0?"사진 크기 · 최대 16 MP":n==1?"지원 미리보기 속도":"선택 가능한 카메라")
+    .setItems(titles.toArray(new String[0]),(dlg,k)->{
+     if(n!=2)choose(key,values.get(k));
+     else if(id!=k&&!busy){close();id=k;history.clear();ev=zoom=0;open();}
+    }).show();
+  }).show();
+ }
+ void inventory(){
+  try{
+   android.hardware.camera2.CameraManager manager=getSystemService(android.hardware.camera2.CameraManager.class);
+   for(String name:manager.getCameraIdList()){
+    android.hardware.camera2.CameraCharacteristics c=manager.getCameraCharacteristics(name);
+    android.hardware.camera2.params.StreamConfigurationMap map=c.get(android.hardware.camera2.CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+    android.util.Size max=null;
+    if(map!=null&&map.getOutputSizes(ImageFormat.JPEG)!=null)
+     for(android.util.Size s:map.getOutputSizes(ImageFormat.JPEG))
+      if(max==null||s.getWidth()*s.getHeight()>max.getWidth()*max.getHeight())max=s;
+    logs.event("camera2 id="+name+" facing="+c.get(android.hardware.camera2.CameraCharacteristics.LENS_FACING)+
+      " focalMM="+Arrays.toString(c.get(android.hardware.camera2.CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS))+
+      " physical="+c.getPhysicalCameraIds()+" jpegMax="+max+" fps="+Arrays.toString(c.get(android.hardware.camera2.CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)));
+   }
+  }catch(Exception ex){logs.error("inventory",ex);}
+ }
  void open(){
   if(!active||!view.isAvailable()||cam!=null||checkSelfPermission("android.permission.CAMERA")!=0)return;
   try{
@@ -394,17 +472,43 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
    cam=Camera.open(id);
    cam.setDisplayOrientation(info.facing==1?(360-rotation)%360:rotation);
    Camera.Parameters p=cam.getParameters();
-   Camera.Size pic=Collections.min(p.getSupportedPictureSizes(),Comparator.comparingDouble(s->Math.abs(s.width*s.height-6000000.)+1e8*Math.abs(s.width/(double)s.height-4./3)));
+   String requested=options.getString(sizeKey(),"");
+   int rate=Integer.parseInt(options.getString(rateKey(),"0"));
+   List<Camera.Size> available=p.getSupportedPictureSizes();
+   Camera.Size chosen=null;
+   StringJoiner sizes=new StringJoiner(",");
+   double best=Double.MAX_VALUE;
+   for(Camera.Size size:available){
+    sizes.add(dims(size));
+    if(area(size)>16000000)continue;
+    double score=dims(size).equals(requested)?-1:Capture.score(size.width,size.height,fallback?2800000:12000000);
+    if(score<best){chosen=size;best=score;}
+   }
+   if(chosen==null)throw new IllegalStateException("JPEG size");
+   final Camera.Size pic=chosen;
    Camera.Size pre=Collections.min(p.getSupportedPreviewSizes(),Comparator.comparingDouble(s->Math.abs(s.width-1440)+10000*Math.abs(s.width/(double)s.height-pic.width/(double)pic.height)));
-   aspect=pre.height/(double)pre.width;fit();
+   int[] target=fps(p,rate);
+   if(rate>0&&target!=null)p.setPreviewFpsRange(target[0],target[1]);
    p.setPreviewFormat(ImageFormat.NV21);p.setPreviewSize(pre.width,pre.height);p.setPictureSize(pic.width,pic.height);
+   p.setJpegQuality(96);
    if(p.getSupportedFocusModes().contains("continuous-picture"))p.setFocusMode("continuous-picture");
-   logs.mode="camera"+id;
-   logs.event("open "+id+" "+(info.facing==1?"front":"back")+" preview="+pre.width+"x"+pre.height+" jpeg="+pic.width+"x"+pic.height+" pipeline="+(gpu==null?"CPU":"GPU"));
+   logs.event("supported jpeg="+sizes+" fps="+Arrays.deepToString(p.getSupportedPreviewFpsRange().toArray())+" focalMM="+p.getFocalLength());
    cam.setErrorCallback((code,c)->logs.event("camera error "+code));
-   cam.setParameters(p);cam.setPreviewTexture(view.getSurfaceTexture());if(gpu==null)bindPreview(pre,info.facing==1);cam.startPreview();adjust(0,0,0,0);
-  }catch(Exception e){logs.error("open",e);close();status.setText("카메라를 열 수 없어요 · 권한과 사용 상태 확인");}
+   cam.setParameters(p);p=cam.getParameters();pre=p.getPreviewSize();
+   int[] actual=new int[2];p.getPreviewFpsRange(actual);
+   aspect=pre.height/(double)pre.width;fit();
+   logs.event("open "+id+" "+(info.facing==1?"front":"back")+" preview="+dims(pre)+" jpeg="+dims(p.getPictureSize())+" fps="+Arrays.toString(actual)+" pipeline="+(gpu==null?"CPU":"GPU"));
+   cam.setPreviewTexture(view.getSurfaceTexture());if(gpu==null)bindPreview(pre,info.facing==1);cam.startPreview();adjust(0,0,0,0);
+   if(!scanned){scanned=true;worker.execute(this::inventory);}
+   if(fallback||!dims(pic).equals(dims(p.getPictureSize()))||(rate>0&&actual[1]!=rate*1000))note("지원되는 설정으로 변경했어요 · "+label(p.getPictureSize()));
+   if(fallback)options.edit().putString(sizeKey(),dims(p.getPictureSize())).apply();
+  }catch(Exception e){
+   logs.error("open",e);boolean retry=cam!=null&&!fallback;close();
+   if(retry){options.edit().remove(sizeKey()).remove(rateKey()).apply();fallback=true;try{open();}finally{fallback=false;}return;}
+   status.setText("카메라 권한과 사용 상태 확인");
+  }
  }
+ boolean scanned;
  void shoot(){
   if(cam==null){open();return;}
   if(busy)return;
@@ -418,11 +522,16 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
  void save(byte[] bytes,int[] paint,int angle,long started){
   Uri uri=null;ContentResolver resolver=getContentResolver();
   try{
-   Bitmap src=BitmapFactory.decodeByteArray(bytes,0,bytes.length);
+   BitmapFactory.Options opt=new BitmapFactory.Options();opt.inMutable=true;
+   Bitmap src=BitmapFactory.decodeByteArray(bytes,0,bytes.length,opt);
+   logs.event("decoded "+src.getWidth()+"x"+src.getHeight()+" bytes="+bytes.length);
    Matrix m=new Matrix();m.setRotate(src.getWidth()>src.getHeight()?angle:0);
    RectF rect=new RectF(0,0,src.getWidth(),src.getHeight());m.mapRect(rect);m.postTranslate(-rect.left,-rect.top);
-   Bitmap dst=Bitmap.createBitmap(Math.round(rect.width()),Math.round(rect.height()),Bitmap.Config.ARGB_8888);
-   new Canvas(dst).drawBitmap(src,m,null);src.recycle();
+   Bitmap dst=src;
+   if(!m.isIdentity()){
+    dst=Bitmap.createBitmap(Math.round(rect.width()),Math.round(rect.height()),Bitmap.Config.ARGB_8888);
+    new Canvas(dst).drawBitmap(src,m,null);src.recycle();
+   }
    if(!Arrays.equals(paint,new int[10])){
     int w=dst.getWidth(),h=dst.getHeight();
     int[] pixels=new int[w*h];dst.getPixels(pixels,0,w,0,0,w,h);
@@ -434,7 +543,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
    try(OutputStream out=resolver.openOutputStream(uri)){
     if(!dst.compress(Bitmap.CompressFormat.JPEG,94,out))throw new IOException();
    }
-   dst.recycle();v.clear();v.put(Media.IS_PENDING,0);resolver.update(uri,v,null,null);
+   logs.event("output "+dst.getWidth()+"x"+dst.getHeight());dst.recycle();v.clear();v.put(Media.IS_PENDING,0);resolver.update(uri,v,null,null);
    logs.event("saved total="+(SystemClock.elapsedRealtime()-started)+"ms");runOnUiThread(()->note("갤러리 · ChatCam에 저장했어요"));
   }catch(Exception|OutOfMemoryError e){logs.error("save",e);
    runOnUiThread(()->note("저장 실패"));if(uri!=null)resolver.delete(uri,null,null);

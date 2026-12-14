@@ -27,6 +27,11 @@ public class Commands {
   check("대비는 낮추고 2배로",11,2);
   if(run("조금 더",run("채도 낮춰",null)).values[2]!=-28)throw new AssertionError();
   if(run("사진 설명해줘",null).found||run("노출 건드리지 마",null).found)throw new AssertionError();
-  System.out.println("20 checks passed");
+  check("불빛이 퍼져",4,-20);
+  check("당겨줘",11,1);
+  check("너무 노래",0,-20);
+  check("누런기 빼줘",0,-20);
+  check("눈이 부셔",4,-20);
+  System.out.println("25 checks passed");
  }
 }
