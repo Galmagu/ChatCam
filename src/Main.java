@@ -1,0 +1,249 @@
+package studio.chatcam.local;
+import android.app.*;
+import android.os.*;
+import android.view.*;
+import android.widget.*;
+import android.graphics.*;
+import android.hardware.Camera;
+import android.content.*;
+import android.provider.MediaStore.Images.Media;
+import android.net.Uri;
+import java.io.*;
+import java.util.*;
+
+@SuppressWarnings("deprecation")
+public class Main extends Activity implements TextureView.SurfaceTextureListener {
+ Camera cam;
+ TextureView view;
+ TextView status;
+ EditText input;
+ int id,ev,warm,sat,zoom,rotation;
+ boolean active,busy;
+ int dp(int v){return Math.round(getResources().getDisplayMetrics().density*v);}
+ LinearLayout row(LinearLayout parent){
+  LinearLayout r=new LinearLayout(this);
+  r.setGravity(17);parent.addView(r,-1,-2);return r;
+ }
+ void button(LinearLayout r,String title,Runnable action){
+  Button b=new Button(this);
+  b.setText(title);b.setTextSize(14);b.setTextColor(0xff94f5d3);
+  b.setBackgroundColor(0);
+  b.setOnClickListener(v->action.run());
+  r.addView(b,new LinearLayout.LayoutParams(0,dp(48),1));
+ }
+ ArrayDeque<int[]> history=new ArrayDeque<>();
+ boolean comparing;
+ View ring;
+ float zoomStart,span;
+ RectF bounds=new RectF();
+ android.graphics.drawable.GradientDrawable shape(int color,int stroke){
+  android.graphics.drawable.GradientDrawable d=new android.graphics.drawable.GradientDrawable();
+  d.setColor(color);d.setCornerRadius(dp(48));d.setStroke(dp(2),stroke);return d;
+ }
+ void remember(){
+  if(history.size()>=32)history.removeLast();
+  history.push(new int[]{ev,warm,sat,zoom});
+ }
+ void undo(){
+  if(busy||comparing||cam==null)return;
+  if(history.isEmpty()){note("이전 설정이 없어요");return;}
+  int[] old=history.pop();ev=old[0];warm=old[1];sat=old[2];zoom=old[3];adjust(0,0,0,0);
+ }
+ void focus(float x,float y){
+  if(cam==null||busy||!bounds.contains(x,y))return;
+  ring.animate().cancel();ring.setX(x-dp(24));ring.setY(y-dp(24));ring.setAlpha(1);
+  ring.animate().alpha(0).setStartDelay(550).setDuration(350).start();
+  try{
+   cam.cancelAutoFocus();
+   Camera.Parameters p=cam.getParameters();
+   float u=(x-bounds.left)/bounds.width() * 2000-1000;
+   float v=(y-bounds.top)/bounds.height() * 2000-1000;
+   Camera.CameraInfo ci=new Camera.CameraInfo();Camera.getCameraInfo(id,ci);
+   if(ci.facing==1)u=-u;
+   int a=clamp((int)(rotation==90?v:-v),-880,880);
+   int b=clamp((int)(rotation==90?-u:u),-880,880);
+   List<Camera.Area> box=Collections.singletonList(new Camera.Area(new Rect(a-120,b-120,a+120,b+120),900));
+   if(p.getMaxNumFocusAreas()>0)p.setFocusAreas(box);
+   if(p.getMaxNumMeteringAreas()>0)p.setMeteringAreas(box);
+   if(p.getSupportedFocusModes().contains("auto"))p.setFocusMode("auto");
+   else if(p.getMaxNumFocusAreas()==0){note("이 렌즈는 고정 초점이에요");return;}
+   cam.setParameters(p);
+   cam.autoFocus((ok,c)->{if(!ok&&c==cam)note("초점을 다시 잡아 주세요");});
+  }catch(Exception ex){note("이 렌즈는 터치 초점을 지원하지 않아요");}
+ }
+ void gestures(){
+  ScaleGestureDetector scale=new ScaleGestureDetector(this,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
+   public boolean onScaleBegin(ScaleGestureDetector d){
+    if(cam==null||busy||comparing)return false;
+    Camera.Parameters p=cam.getParameters();if(!p.isZoomSupported())return false;
+    zoomStart=p.getZoomRatios().get(zoom);span=Math.max(1,d.getCurrentSpan());remember();return true;
+   }
+   public boolean onScale(ScaleGestureDetector d){
+    if(cam==null||busy)return false;
+    List<Integer> ratios=cam.getParameters().getZoomRatios();
+    float target=zoomStart*d.getCurrentSpan()/span;
+    int next=0;
+    for(int i=1;i<ratios.size();i++)if(Math.abs(ratios.get(i)-target)<Math.abs(ratios.get(next)-target))next=i;
+    if(next!=zoom){zoom=next;adjust(0,0,0,0);}return true;
+   }
+  });
+  GestureDetector tap=new GestureDetector(this,new GestureDetector.SimpleOnGestureListener(){
+   public boolean onDown(MotionEvent e){return true;}
+   public boolean onSingleTapUp(MotionEvent e){focus(e.getX(),e.getY());return true;}
+  });
+  view.setOnTouchListener((v,e)->{scale.onTouchEvent(e);tap.onTouchEvent(e);return true;});
+ }
+ public void onCreate(Bundle b){
+  super.onCreate(b);
+  LinearLayout root=new LinearLayout(this);root.setOrientation(1);
+  root.setBackgroundColor(0xff091214);
+  root.setOnApplyWindowInsetsListener((v,i)->{
+   v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i;});
+  status=new TextView(this);status.setTextColor(0xff94f5d3);status.setGravity(17);
+  status.setText("CHATCAM     /     01");root.addView(status,-1,dp(40));
+  FrameLayout frame=new FrameLayout(this);
+  root.addView(frame,new LinearLayout.LayoutParams(-1,0,1));
+  view=new TextureView(this);view.setSurfaceTextureListener(this);
+  frame.addView(view,new FrameLayout.LayoutParams(-1,-1,17));
+  view.addOnLayoutChangeListener((v,l,t,r,bottom,a,c,d,e)->fit());
+  ring=new View(this);ring.setAlpha(0);ring.setBackground(shape(0,0xff94f5d3));frame.addView(ring,dp(48),dp(48));
+  LinearLayout chat=new LinearLayout(this);chat.setBackground(shape(0xdb10191a,0x304effce));chat.setPadding(dp(16),0,0,0);
+  FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-1,dp(50),80);lp.setMargins(dp(12),0,dp(12),dp(8));frame.addView(chat,lp);
+  input=new EditText(this);input.setSingleLine();input.setBackground(null);input.setHintTextColor(0xffbfcece);input.setHint("조명 번짐 줄여줘");input.setTextSize(16);
+  input.setImeOptions(6);input.setOnEditorActionListener((v,i,k)->{command();return true;});
+  chat.addView(input,new LinearLayout.LayoutParams(0,-2,3));button(chat,"적용",this::command);
+  LinearLayout a=row(root);
+  button(a,"실행 취소",this::undo);
+  button(a,"원본 꾹",()->{});
+  a.getChildAt(1).setOnTouchListener((v,e)->{
+   if(e.getActionMasked()==0&&cam!=null&&!busy){
+    comparing=true;view.setLayerPaint(new Paint());status.setText("원본 색감   ·   노출 유지");
+   }else if(e.getActionMasked()==1||e.getActionMasked()==3){
+    comparing=false;view.setLayerPaint(filter());adjust(0,0,0,0);
+   }return true;
+  });
+  button(a,"초기화",this::reset);
+  LinearLayout z=row(root);z.setPadding(0,dp(6),0,dp(10));
+  button(z,"−",()->adjust(0,0,0,-1));button(z,"＋",()->adjust(0,0,0,1));
+  FrameLayout shutter=new FrameLayout(this);shutter.setBackground(shape(0,Color.WHITE));
+  View dot=new View(this);dot.setBackground(shape(Color.WHITE,0));shutter.addView(dot,new FrameLayout.LayoutParams(dp(64),dp(64),17));
+  shutter.setContentDescription("촬영");shutter.setOnClickListener(v->{if(!comparing)shoot();});
+  z.addView(shutter,dp(76),dp(76));
+  button(z,"카메라 전환",()->{
+   if(!busy&&!comparing&&Camera.getNumberOfCameras()>0){close();id=(id+1)%Camera.getNumberOfCameras();history.clear();ev=warm=sat=zoom=0;open();}
+  });
+  ((LinearLayout.LayoutParams)z.getChildAt(3).getLayoutParams()).weight=2;
+  gestures();
+  setContentView(root);
+  if(checkSelfPermission("android.permission.CAMERA")!=0)requestPermissions(new String[]{"android.permission.CAMERA"},1);
+ }
+ void note(String s){Toast.makeText(this,s,0).show();}
+ void command(){
+  String s=input.getText().toString().replace(" ","");
+  if(busy||comparing||cam==null)return;
+  input.setText("");
+  ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(input.getWindowToken(),0);
+  if(s.matches(".*(취소|되돌|이전|아까처럼).*")){undo();return;}
+  s=s.replace("번져","번짐").replace("환하게","밝게").replace("화사","밝게").replace("어둡게해","어둡게").replace("차가운","차갑").replace("따스","따뜻").replace("줌인","확대").replace("줌아웃","축소").replace("색을더진하게","쨍").replace("흐리게","채도줄");
+  if(s.contains("필름")){adjust(0,1,-1,0);return;}
+  if(s.matches(".*(초기|원래|리셋).*")){reset();return;}
+  boolean less=s.matches(".*(줄|낮|빼|내려|약하).*");
+  int e=s.matches(".*(번지|번짐|눈부|어둡게|어둡게해|너무밝).*")?-1:
+    s.matches(".*(밝|노출|어두워).*")?(less?-1:1):0;
+  int w=s.matches(".*(따뜻|웜|노랗).*")?1:s.matches(".*(차갑|시원|푸르|쿨).*")?-1:0;
+  if(s.contains("온기")||s.contains("색온도"))w=less?-1:1;
+  int c=s.matches(".*(채도|선명|쨍|생생|흑백).*")?(less?-1:1):0;
+  if(s.contains("흑백"))c=-5-sat;
+  int z=s.contains("확대")?1:s.contains("축소")?-1:0;
+  if((e|w|c|z)==0){note("밝게 · 차갑게 · 채도 줄여줘 · 흑백 · 확대");return;}
+  adjust(e,w,c,z);
+ }
+ void reset(){if(busy||comparing||cam==null)return;remember();ev=warm=sat=zoom=0;adjust(0,0,0,0);}
+ int clamp(int x,int low,int high){return Math.max(low,Math.min(high,x));}
+ Paint filter(){
+  ColorMatrix m=new ColorMatrix();m.setSaturation(1+sat*.2f);
+  float k=warm*7;
+  m.postConcat(new ColorMatrix(new float[]{1,0,0,0,k,0,1,0,0,0,0,0,1,0,-k,0,0,0,1,0}));
+  Paint p=new Paint();p.setColorFilter(new ColorMatrixColorFilter(m));return p;
+ }
+ void adjust(int e,int w,int c,int z){
+  if(cam==null||busy)return;
+  if(comparing)return;
+  if((e|w|c|z)!=0)remember();
+  try{
+   Camera.Parameters p=cam.getParameters();
+   ev=clamp(ev+e*Math.max(1,Math.round(.5f/Math.max(.1f,p.getExposureCompensationStep()))),p.getMinExposureCompensation(),p.getMaxExposureCompensation());
+   if(p.getMaxExposureCompensation()>0)p.setExposureCompensation(ev);
+   float ratio=1;
+   if(p.isZoomSupported()){
+    zoom=clamp(zoom+z*Math.max(1,p.getMaxZoom()/20),0,p.getMaxZoom());
+    p.setZoom(zoom);ratio=p.getZoomRatios().get(zoom)/100f;
+   }
+   cam.setParameters(p);
+   warm=clamp(warm+w,-5,5);sat=clamp(sat+c,-5,5);
+   view.setLayerPaint(filter());
+   status.setText(String.format(Locale.US,"%.1f×     EV %+.1f     온기 %+d     채도 %+d",ratio,ev*p.getExposureCompensationStep(),warm,sat));
+  }catch(Exception ex){note("카메라 설정을 확인해 주세요");}
+ }
+ double aspect=0.75;
+ void fit(){
+  float a=view.getWidth()/(float)Math.max(1,view.getHeight());
+  if(a<=0)return;
+  Matrix m=new Matrix();m.setScale((float)Math.min(1,aspect/a),(float)Math.min(1,a/aspect),view.getWidth()/2f,view.getHeight()/2f);
+  m.postTranslate(0,-Math.max(0,(float)(view.getHeight()-view.getWidth()/aspect)/2));bounds.set(0,0,view.getWidth(),view.getHeight());m.mapRect(bounds);view.setTransform(m);
+ }
+ void open(){
+  if(!active||!view.isAvailable()||cam!=null||checkSelfPermission("android.permission.CAMERA")!=0)return;
+  try{
+   Camera.CameraInfo info=new Camera.CameraInfo();Camera.getCameraInfo(id,info);
+   rotation=info.orientation;
+   cam=Camera.open(id);
+   cam.setDisplayOrientation(info.facing==1?(360-rotation)%360:rotation);
+   Camera.Parameters p=cam.getParameters();
+   Camera.Size pic=Collections.min(p.getSupportedPictureSizes(),Comparator.comparingDouble(s->Math.abs(s.width*s.height-6000000.)+1e8*Math.abs(s.width/(double)s.height-4./3)));
+   Camera.Size pre=Collections.min(p.getSupportedPreviewSizes(),Comparator.comparingDouble(s->Math.abs(s.width-1440)+10000*Math.abs(s.width/(double)s.height-pic.width/(double)pic.height)));
+   aspect=pre.height/(double)pre.width;fit();
+   p.setPreviewSize(pre.width,pre.height);p.setPictureSize(pic.width,pic.height);
+   if(p.getSupportedFocusModes().contains("continuous-picture"))p.setFocusMode("continuous-picture");
+   cam.setParameters(p);cam.setPreviewTexture(view.getSurfaceTexture());cam.startPreview();adjust(0,0,0,0);
+  }catch(Exception e){close();status.setText("카메라를 열 수 없어요 · 권한과 사용 상태 확인");}
+ }
+ void shoot(){
+  if(cam==null){open();return;}
+  if(busy)return;
+  busy=true;Paint paint=filter();int angle=rotation;
+  try{cam.takePicture(null,null,(data,source)->{
+   if(source!=cam)return;
+   try{cam.startPreview();}catch(Exception ex){close();}
+   new Thread(()->save(data,paint,angle)).start();
+  });}catch(Exception e){busy=false;note("촬영 실패");}
+ }
+ void save(byte[] bytes,Paint paint,int angle){
+  Uri uri=null;ContentResolver resolver=getContentResolver();
+  try{
+   Bitmap src=BitmapFactory.decodeByteArray(bytes,0,bytes.length);
+   Matrix m=new Matrix();m.setRotate(src.getWidth()>src.getHeight()?angle:0);
+   RectF rect=new RectF(0,0,src.getWidth(),src.getHeight());m.mapRect(rect);m.postTranslate(-rect.left,-rect.top);
+   Bitmap dst=Bitmap.createBitmap(Math.round(rect.width()),Math.round(rect.height()),Bitmap.Config.ARGB_8888);
+   new Canvas(dst).drawBitmap(src,m,paint);src.recycle();
+   ContentValues v=new ContentValues();v.put(Media.DISPLAY_NAME,"ChatCam_"+System.currentTimeMillis()+".jpg");
+   v.put(Media.MIME_TYPE,"image/jpeg");v.put(Media.RELATIVE_PATH,"Pictures/ChatCam");v.put(Media.IS_PENDING,1);
+   uri=resolver.insert(Media.EXTERNAL_CONTENT_URI,v);
+   try(OutputStream out=resolver.openOutputStream(uri)){
+    if(!dst.compress(Bitmap.CompressFormat.JPEG,94,out))throw new IOException();
+   }
+   dst.recycle();v.clear();v.put(Media.IS_PENDING,0);resolver.update(uri,v,null,null);
+   runOnUiThread(()->note("갤러리 · ChatCam에 저장했어요"));
+  }catch(Exception|OutOfMemoryError e){
+   runOnUiThread(()->note("저장 실패"));if(uri!=null)resolver.delete(uri,null,null);
+  }finally{runOnUiThread(()->busy=false);}
+ }
+ void close(){comparing=false;if(cam!=null){cam.release();cam=null;}busy=false;}
+ public void onRequestPermissionsResult(int r,String[] p,int[] g){if(g.length>0&&g[0]==0)open();else status.setText("앱 설정에서 카메라 권한을 허용해 주세요");}
+ protected void onResume(){super.onResume();active=true;open();}
+ protected void onPause(){active=false;close();super.onPause();}
+ public void onSurfaceTextureAvailable(SurfaceTexture s,int w,int h){open();}
+ public boolean onSurfaceTextureDestroyed(SurfaceTexture s){close();return true;}
+ public void onSurfaceTextureSizeChanged(SurfaceTexture s,int w,int h){}
+ public void onSurfaceTextureUpdated(SurfaceTexture s){}
+}
