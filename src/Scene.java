@@ -39,6 +39,19 @@ final class Scene {
   delta=white>2?-Math.min(1,0.25+white*.035):
     median>175?-.33:median<85&&white<.3&&high<238?Math.min(.67,(105-median)/100.):0;
  }
+ // Exponential moving average, with faster response to scene cuts.
+ Scene(Scene old,Scene now){
+  double k=Math.abs(now.median-old.median)>55?.8:.35;
+  for(int i=0;i<4;i++)hist[i]=now.hist[i];
+  median=mix(old.median,now.median,k);low=mix(old.low,now.low,k);high=mix(old.high,now.high,k);
+  dark=old.dark+(now.dark-old.dark)*k;white=old.white+(now.white-old.white)*k;
+  halo=old.halo+(now.halo-old.halo)*k;delta=old.delta+(now.delta-old.delta)*k;
+  cast=now.cast;warm=mix(old.warm,now.warm,k);tint=mix(old.tint,now.tint,k);
+  highlights=mix(old.highlights,now.highlights,k);shadows=mix(old.shadows,now.shadows,k);
+ }
+ static int mix(int from,int to,double k){
+  return Math.abs(from-to)<2?to:(int)Math.round(from+(to-from)*k);
+ }
  String summary(){
   return white>2&&dark>15?"역광 추정":white>2?"밝은 영역 주의":halo>.6?"빛 번짐 추정":
    median<85?"어두움":median>175?"밝음":warm<-10?"따뜻한 색조":warm>10?"차가운 색조":"균형";

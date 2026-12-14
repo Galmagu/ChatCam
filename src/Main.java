@@ -83,7 +83,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
     case MotionEvent.ACTION_MOVE:
      float dx=e.getRawX()-down;
      if(!moved&&Math.abs(dx)<dp(3))break;
-     float target=(float)(100*base*Math.exp(dx*range()/widthPx()));
+     float target=Looks.zoom(100*base,dx,range(),widthPx());
      int next=0;
      for(int i=1;i<stops.size();i++)
       if(Math.abs(stops.get(i)-target)<Math.abs(stops.get(next)-target))next=i;
@@ -180,7 +180,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
     new AlertDialog.Builder(this).setTitle(key).setPositiveButton("적용",(d,i)->{
      String[] values=prefs.getString(key,"").replaceAll("[^0-9,-]","").split(",");
      if(values.length!=10)return;
-     logs.event("preset apply");remember();for(int j=0;j<10;j++)grade[j]=Integer.parseInt(values[j]);adjust(0,0,0,0);
+     logs.event("preset apply");analyzer.stopLive();remember();for(int j=0;j<10;j++)grade[j]=Integer.parseInt(values[j]);adjust(0,0,0,0);
     }).setNeutralButton("삭제",(d,i)->{logs.event("preset delete");prefs.edit().remove(key).apply();}).setNegativeButton("취소",null).show();
    }
   }).show();
@@ -201,7 +201,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
   slider=new SeekBar(this);slider.setProgressTintList(android.content.res.ColorStateList.valueOf(0xff94f5d3));
   tools.addView(slider,-1,dp(38));
   slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-   public void onStartTrackingTouch(SeekBar s){remember();}
+   public void onStartTrackingTouch(SeekBar s){analyzer.stopLive();remember();}
    public void onStopTrackingTouch(SeekBar s){logs.event("slider "+Grade.names[selected]+"="+grade[selected]);adjust(0,0,0,0);}
    public void onProgressChanged(SeekBar s,int value,boolean user){
     if(user){grade[selected]=value-(selected<7?100:0);updateSlider();}
@@ -239,7 +239,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
  void undo(){
   if(busy||comparing||!ready())return;
   if(history.isEmpty()){note("이전 설정이 없어요");return;}
-  int[] old=history.pop();grade=Arrays.copyOf(old,10);ev=old[10];zoom=old[11];adjust(0,0,0,0);
+  analyzer.stopLive();int[] old=history.pop();grade=Arrays.copyOf(old,10);ev=old[10];zoom=old[11];adjust(0,0,0,0);
  }
  void focus(float x,float y){
   if(!ready()||busy||!bounds.contains(x,y))return;
@@ -373,6 +373,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
   if(s.matches(".*(취소|되돌|이전|아까처럼).*")){undo();return;}
   if(s.contains("프리셋")){presets();return;}
   if(s.matches(".*(초기화|리셋|전체초기).*|원래대로|원래|초기")){reset();return;}
+  if(analyzer.command(s))return;
   int autoMode=Scene.match(s);
   if(autoMode!=0){analyzer.apply(autoMode);return;}
   Camera.Parameters p=engine==null?cam.getParameters():null;
@@ -386,11 +387,11 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
   if(zoom!=result.zoom)msg.add(String.format(Locale.US,"%.2f×",dial.stops.get(result.zoom)/100f));
   logs.event("command "+msg+" limited="+result.limited);lastTarget=result.last;lastDirection=result.sign;
   if(msg.length()==0){note(result.limited?"조절 범위 끝이에요":"이미 같은 설정이에요");return;}
-  remember();grade=result.values;ev=result.exposure;zoom=result.zoom;
+  analyzer.stopLive();remember();grade=result.values;ev=result.exposure;zoom=result.zoom;
   if(lastTarget>=0&&lastTarget<10)selected=lastTarget;
   adjust(0,0,0,0);note(msg.toString());
  }
- void reset(){if(busy||comparing||!ready())return;remember();lastTarget=-1;Arrays.fill(grade,0);ev=0;zoom=engine==null?0:engine.nearest(1);refresh();adjust(0,0,0,0);}
+ void reset(){if(busy||comparing||!ready())return;analyzer.stopLive();remember();lastTarget=-1;Arrays.fill(grade,0);ev=0;zoom=engine==null?0:engine.nearest(1);refresh();adjust(0,0,0,0);}
  int clamp(int x,int low,int high){return Math.max(low,Math.min(high,x));}
  void adjust(int e,int w,int c,int z){
   if(!ready()||busy)return;
