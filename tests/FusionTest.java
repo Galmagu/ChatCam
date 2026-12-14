@@ -34,6 +34,18 @@ public class FusionTest {
   check(Fusion.motion(first,next,128,128,new int[2],mask,1)==0,"static");
   for(int j=32;j<64;j++)Arrays.fill(next,j*128+32,j*128+64,gray(200));
   check(Fusion.motion(first,next,128,128,new int[2],mask,1)==1&&mask[5]&&!mask[15],"moving tile");
-  System.out.println("PASS Fusion");
+  Bracket high=new Bracket(16666667,1292,49854,149993768,25,3200);
+  check(Arrays.equals(high.iso,new int[]{400,125,250,200}),"spot metering");
+  int maxJump=0;
+  for(int y=0;y<128;y++)for(int x=1;x<128;x++){
+   int d=Fusion.confidence(mask,4,x,y)-Fusion.confidence(mask,4,x-1,y);
+   maxJump=Math.max(maxJump,Math.abs(d));
+  }
+  check(maxJump==8,"mask transition "+maxJump);
+  for(int i=0;i<256;i++){
+   int c=Fusion.shadow(gray(i),gray(i),gray(175));
+   check(Fusion.y(Fusion.shadow(gray(i),c,gray(210)))<=i+56,"lift cap");
+  }
+  System.out.println("PASS Fusion max confidence step="+maxJump+" ISO="+Arrays.toString(high.iso));
  }
 }

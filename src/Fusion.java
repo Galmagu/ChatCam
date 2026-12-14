@@ -42,8 +42,11 @@ final class Fusion {
    return blend(a,b,Math.min(index==2?128:85,Math.max(0,32-diff)*8));
   }
   if(index==1){
-   if(p<=165||q>=p||q<p/3||v>l+8)return a;
-   return blend(a,b,Math.min(182,(p-165)*2));
+   if(p<=165||q>=p||v>l+8)return a;
+   int weight=Math.min(182,(p-165)*2);
+   weight=Math.min(weight,Math.max(0,q-35)*4);
+   weight=Math.min(weight,Math.max(0,l+8-v)*8);
+   return blend(a,b,Math.min(weight,16384/(p-q)));
   }
   if(l>=116||p>=160||v<=l||q>=220||v>2*l+24)return a;
   return blend(a,b,Math.min(158,Math.min((116-l)*2,(160-p)*3)));
@@ -78,10 +81,23 @@ final class Fusion {
   }
   return rejected;
  }
+ // Interpolate confidence at tile centers, including partial edge tiles.
+ static int confidence(boolean[] mask,int cols,int x,int y){
+  int u=Math.max(0,x-16),v=Math.max(0,y-16);
+  int left=u/32,right=Math.min(cols-1,left+1);
+  int top=v/32*cols,bottom=Math.min(mask.length-cols,top+cols);
+  int fx=u%32,fy=v%32;
+  int t=(mask[top+left]?0:32-fx)+(mask[top+right]?0:fx);
+  int b=(mask[bottom+left]?0:32-fx)+(mask[bottom+right]?0:fx);
+  return (t*(32-fy)+b*fy)/4;
+ }
  static int shadow(int a,int current,int b){
-  int l=y(a),v=y(b);
-  if(v<=y(current)||l>=140||v>5*l+80)return current;
+  int l=y(a),v=y(b),delta=v-y(current);
+  if(delta<=0||l>=140)return current;
+  // Taper near clipping and implausible motion. Limit total lift across frames.
   int weight=Math.min(192,Math.min((140-l)*2,(255-peak(b))*5));
+  weight=Math.min(weight,Math.max(0,5*l+110-v)*6);
+  weight=Math.min(weight,Math.max(0,l+56-y(current))*256/delta);
   return blend(current,b,weight);
  }
  static int smooth(int[] b,int j,int w){

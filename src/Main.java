@@ -576,6 +576,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
    logs.event("HDR shift "+k+" "+Arrays.toString(shift));
    if(shift==null)continue;
    int dx=shift[0],dy=shift[1];
+   Arrays.fill(mask,false);
    int rejected=Fusion.motion(a,b,w,h,shift,mask,k);
    logs.event("HDR motion tiles="+rejected+"/"+mask.length);
    used++;
@@ -584,11 +585,14 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
     src.getPixels(rows,0,w,0,y0,w,end-y0);
     for(int y=y0;y<end;y++)for(int x=0;x<w;x++){
      int pos=(y-y0)*w+x,i=y*w+x;
-     if(mask[y0/32*cols+x/32]){rows[pos]=a[i];continue;}
+     int weight=Fusion.confidence(mask,cols,x,y);
+     if(weight==0)continue;
+     int before=rows[pos];
      if(x+dx<=0||x+dx>=w-1||y+dy<=0||y+dy>=h-1)continue;
      int j=i+dy*w+dx;
      if(k==1)rows[pos]=Fusion.pixel(a[i],b[j],1,1);
      else if(Fusion.y(a[i])<140)rows[pos]=Fusion.shadow(a[i],rows[pos],Fusion.smooth(b,j,w));
+     if(weight<256)rows[pos]=Fusion.blend(before,rows[pos],weight);
     }
     src.setPixels(rows,0,w,0,y0,w,end-y0);
    }

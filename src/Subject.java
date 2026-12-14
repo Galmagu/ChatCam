@@ -90,6 +90,11 @@ final class Subject {
    int limit=mode==0?100:i==5?72:i==7?55:100;
    a[i]=Scene.clip(Math.round(a[i]*amount/100f),i<7?-100:0,limit);
   }
+  if(mode==1){
+   // Preserve dark tones when HDR and a film look are stacked.
+   a[3]=Math.max(-6,a[3]);a[4]=Math.max(-52,a[4]);
+   a[5]=Math.min(32,a[5]);a[6]=Math.min(5,a[6]);a[8]=Math.min(9,a[8]);
+  }
   return a;
  }
 }
