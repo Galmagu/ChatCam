@@ -40,6 +40,12 @@ final class CameraEngine {
  long lastNs,maxFrame;
  int lastIso;
  Bracket plan;
+ Hdr custom;
+ void validateHdr(Hdr h){
+  Range<Long> t=info.get(SENSOR_INFO_EXPOSURE_TIME_RANGE);
+  Range<Integer> s=info.get(SENSOR_INFO_SENSITIVITY_RANGE);
+  h.validate(t.getLower(),Math.min(maxFrame,t.getUpper()),s.getLower(),s.getUpper());
+ }
  Range<Integer> slow,originalRate;
  boolean manual;
  void capabilities(){
@@ -54,12 +60,17 @@ final class CameraEngine {
   app.logs.event("manual="+manual+" ns="+info.get(SENSOR_INFO_EXPOSURE_TIME_RANGE)+" ISO="+info.get(SENSOR_INFO_SENSITIVITY_RANGE)+" maxFrame="+maxFrame+" slow="+slow);
  }
  void prepare(){
-  plan=null;originalRate=live.get(CONTROL_AE_TARGET_FPS_RANGE);
+  custom=null;plan=null;originalRate=live.get(CONTROL_AE_TARGET_FPS_RANGE);
   if(mode!=1)return;
-  if(manual&&lastNs>0&&lastIso>0){
+  String stored=app.options.getString(app.hdrKey(),"");
+  if(manual&&!stored.isEmpty())try{
+   Hdr h=Hdr.parse(stored);validateHdr(h);custom=h;
+  }catch(IllegalArgumentException e){app.note(e.getMessage());}
+  if(manual&&(custom!=null||lastNs>0&&lastIso>0)){
    Range<Long> t=info.get(SENSOR_INFO_EXPOSURE_TIME_RANGE);
    Range<Integer> s=info.get(SENSOR_INFO_SENSITIVITY_RANGE);
-   plan=new Bracket(lastNs,lastIso,t.getLower(),Math.min(maxFrame,t.getUpper()),s.getLower(),s.getUpper());
+   plan=new Bracket(Math.max(1,lastNs),Math.max(1,lastIso),t.getLower(),Math.min(maxFrame,t.getUpper()),s.getLower(),s.getUpper());
+   if(custom!=null){custom.set(plan);app.logs.event("HDR manual shadows="+custom.shadows+" lights="+custom.lights);}
    app.logs.event("HDR target ns="+Arrays.toString(plan.times)+" ISO="+Arrays.toString(plan.iso));
   }
   if(slow!=null)try{
@@ -170,7 +181,7 @@ final class CameraEngine {
    if(ns!=null&&iso!=null&&pending==null){lastNs=ns;lastIso=iso;}
    String lens=v.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID);
    if(lens!=null&&!lens.equals(physical)){physical=lens;app.logs.event("active lens="+lens+" focal="+v.get(CaptureResult.LENS_FOCAL_LENGTH));}
-   if(pending==null&&!app.comparing&&iso!=null&&ns!=null&&ns>0)app.status.setText(String.format(Locale.US,"%.2f×   EV %+.1f\nISO %d   1/%ds",app.dial.ratio,app.ev*step,iso,Math.max(1,Math.round(1e9/ns))));
+   if(pending==null&&!app.comparing&&iso!=null&&ns!=null&&ns>0)app.status.setText((app.analyzer.subject==1&&app.options.contains(app.hdrKey())&&app.options.getBoolean("fusion",true)?"M ":"")+String.format(Locale.US,"%.2f×   EV %+.1f\nISO %d   1/%ds",app.dial.ratio,app.ev*step,iso,Math.max(1,Math.round(1e9/ns))));
   }
  };
  void apply(int delta){
@@ -310,7 +321,8 @@ final class CameraEngine {
   int m=mode,rotation=angle,id=ticket;long begin=started;
   if(data[0]!=null){
    if(m!=0&&!closed)app.status.setText("저장 중");
-   app.worker.execute(()->app.save(data[0],grade,rotation,begin,complete&&m!=0&&data.length>1?data:null,m,id));
+   Hdr profile=custom;
+   app.worker.execute(()->app.save(data[0],grade,rotation,begin,complete&&m!=0&&data.length>1?data:null,m,id,profile));
   }else{app.busy=false;app.note("촬영 실패");}
   if(!closed&&m!=0){
    try{live.set(CONTROL_AE_TARGET_FPS_RANGE,originalRate);app.logs.event("restore fps="+originalRate);live.set(CONTROL_AE_EXPOSURE_COMPENSATION,base);session.setRepeatingRequest(live.build(),meter,ui);releaseFocus();}

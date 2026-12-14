@@ -361,6 +361,38 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
  }
  void note(String s){Toast.makeText(this,s,0).show();}
  int lastTarget=-1,lastDirection=1;
+ String hdrKey(){return "hdr."+id;}
+ void hdrCommand(String raw){
+  String s=Hdr.normalize(raw),key=hdrKey(),old=options.getString(key,"");
+  SharedPreferences presets=getSharedPreferences("hdrProfiles"+id,0);
+  if(s.equals("HDR초기화")||s.equals("HDR자동")){
+   options.edit().remove(key).apply();logs.event("HDR auto");note("네온 HDR 자동 복원");return;
+  }
+  if(s.equals("HDR")||s.equals("HDR확인")){
+   String status=options.getBoolean("fusion",true)?"네온사인 모드 전용":"다중 합성 꺼짐";
+   new AlertDialog.Builder(this).setTitle(status).setMessage((old.isEmpty()?"자동":old)+"\n\nHDR저장 이름 · HDR불러오기 이름\nHDR초기화 · HDR1 광원 / 2 기준 / 3·4 배경\n저장 목록  "+presets.getAll().keySet()).setPositiveButton("닫기",null).show();return;
+  }
+  try{
+   if(s.startsWith("HDR저장")){
+    String name=s.substring("HDR저장".length());
+    if(name.isEmpty()||old.isEmpty())throw new IllegalArgumentException("수동 설정 후 HDR저장 이름 입력");
+    if(presets.contains(name))throw new IllegalArgumentException("이미 있는 이름입니다");
+    presets.edit().putString(name,old).apply();note("HDR 저장 완료");return;
+   }
+   if(engine==null||!engine.manual)throw new IllegalArgumentException("수동 노출 지원 Camera2 렌즈가 필요합니다");
+   String text=old+" "+raw;
+   if(s.startsWith("HDR불러오기")){
+    text=presets.getString(s.substring("HDR불러오기".length()),null);
+    if(text==null)throw new IllegalArgumentException("HDR 저장 이름을 확인하세요");
+   }
+   Hdr h=Hdr.parse(text);engine.validateHdr(h);
+   if(analyzer.subject!=1&&!analyzer.available())throw new IllegalArgumentException("장면 분석 후 다시 적용하세요");
+   options.edit().putString(key,h.toString()).putBoolean("fusion",true).apply();
+   if(analyzer.subject!=1)analyzer.select(1,0,100,null);
+   logs.event("HDR custom "+h.toString().replace('\n',' '));
+   new AlertDialog.Builder(this).setTitle("네온 HDR 수동 적용").setMessage(h+"\n\n촬영 시 적용 · EV는 미리보기에만 반영\nHDR초기화로 자동 복원").setPositiveButton("확인",null).show();
+  }catch(IllegalArgumentException e){input.setText(raw);input.setSelection(raw.length());note(e.getMessage());}
+ }
  void command(){
   String original=input.getText().toString();String s=original.replace(" ","");
   if(busy||comparing||!ready())return;
@@ -370,6 +402,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
   }
   logs.event("command submit");input.setText("");
   ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(input.getWindowToken(),0);
+  if(Hdr.normalize(s).matches(".*(HDR|암부합성|광원보호).*")){hdrCommand(original);return;}
   if(s.matches(".*(해상도|프레임|fps|FPS|촬영설정).*")){settings();return;}
   if(s.matches(".*(취소|되돌|이전|아까처럼).*")){undo();return;}
   if(s.contains("프리셋")){if(!analyzer.command(s))presets();return;}
@@ -558,9 +591,9 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
   });}catch(Exception e){logs.error("shoot",e);busy=false;note("촬영 실패");}
  }
  void save(byte[] bytes,int[] paint,int angle,long started){
-  save(bytes,paint,angle,started,null,0,saveTicket);
+  save(bytes,paint,angle,started,null,0,saveTicket,null);
  }
- boolean neon(Bitmap src,byte[][] frames,int[] a,int[] b,int w,int h){
+ boolean neon(Bitmap src,byte[][] frames,int[] a,int[] b,int w,int h,Hdr hdr){
   int cols=(w+31)/32,used=0;
   boolean[] mask=new boolean[cols*((h+31)/32)];
   int[] rows=new int[w*32];
@@ -592,7 +625,8 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
      int j=i+dy*w+dx;
      if(k==1)rows[pos]=Fusion.pixel(a[i],b[j],1,1);
      else if(Fusion.y(a[i])<140)rows[pos]=Fusion.shadow(a[i],rows[pos],Fusion.smooth(b,j,w));
-     if(weight<256)rows[pos]=Fusion.blend(before,rows[pos],weight);
+     if(hdr!=null)rows[pos]=hdr.mix(before,rows[pos],weight,k);
+     else if(weight<256)rows[pos]=Fusion.blend(before,rows[pos],weight);
     }
     src.setPixels(rows,0,w,0,y0,w,end-y0);
    }
@@ -600,12 +634,12 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
   logs.event("HDR aligned="+used+"/"+(frames.length-1));
   return used>0;
  }
- boolean fuse(Bitmap src,byte[][] frames,int mode){
+ boolean fuse(Bitmap src,byte[][] frames,int mode,Hdr hdr){
   int w=src.getWidth(),h=src.getHeight();
   int[] a=new int[w*h],b=new int[w*h];
   src.getPixels(a,0,w,0,0,w,h);
   if(mode==1){
-   try{return neon(src,frames,a,b,w,h);}
+   try{return neon(src,frames,a,b,w,h,hdr);}
    catch(RuntimeException|OutOfMemoryError e){src.setPixels(a,0,w,0,0,w,h);throw e;}
   }
   int[][] shifts=new int[3][];
@@ -629,7 +663,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
   src.setPixels(a,0,w,0,0,w,h);
   return true;
  }
- void save(byte[] bytes,int[] paint,int angle,long started,byte[][] frames,int mode,int ticket){
+ void save(byte[] bytes,int[] paint,int angle,long started,byte[][] frames,int mode,int ticket,Hdr hdr){
   Uri uri=null;ContentResolver resolver=getContentResolver();
   try{
    BitmapFactory.Options opt=new BitmapFactory.Options();opt.inMutable=true;
@@ -637,7 +671,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
    logs.event("decoded "+src.getWidth()+"x"+src.getHeight()+" bytes="+bytes.length);
    boolean fused=false;
    if(frames!=null){
-    try{fused=fuse(src,frames,mode);}
+    try{fused=fuse(src,frames,mode,hdr);}
     catch(Exception|OutOfMemoryError e){logs.error("fusion",e);}
     finally{Arrays.fill(frames,null);}
     logs.event("fusion mode="+mode+" merged="+fused);
