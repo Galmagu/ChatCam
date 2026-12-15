@@ -11,6 +11,7 @@
 | [Analyzer.java](../src/Analyzer.java), [Scene.java](../src/Scene.java) | 미리보기 표본, RGB 히스토그램, 암부와 번짐 추정, 연속 보정 |
 | [Subject.java](../src/Subject.java), [Looks.java](../src/Looks.java) | 촬영 모드, EV 편향, 스타일, 강도 |
 | [Preview.java](../src/Preview.java), [Grade.java](../src/Grade.java) | GPU 미리보기와 CPU 사진 보정. 색감 공식을 바꿀 때 두 경로를 비교한다 |
+| [ReferenceLook.java](../src/ReferenceLook.java) | 기준 사진과 카메라 미리보기의 통계를 비교해 기존 색감 슬라이더 값으로 변환 |
 | [CameraEngine.java](../src/CameraEngine.java) | Camera2, 렌즈, 초점, 수동 센서 요청, JPEG 수신, 미리보기 복원 |
 | [CameraChoices.java](../src/CameraChoices.java), [Capture.java](../src/Capture.java) | 카메라 설정 선택과 해상도 평가 |
 | [Bracket.java](../src/Bracket.java), [Hdr.java](../src/Hdr.java) | 자동 노출 계획, 수동 명령 검증, 촬영 순서 변환과 혼합 강도 |
@@ -27,8 +28,8 @@
 set -eu
 classes=$(mktemp -d)
 javac --release 8 -encoding UTF-8 -d "$classes" \
-  src/{Hdr,Bracket,Fusion,Korean,Grade,Scene,Capture,CameraChoices,Looks,Subject}.java tests/*.java
-for suite in HdrTest FusionTest SubjectTest LooksTest SceneTest CameraChoicesTest Commands Sizes; do
+  src/{Hdr,Bracket,Fusion,Korean,Grade,Scene,Capture,CameraChoices,Looks,Subject,ReferenceLook}.java tests/*.java
+for suite in HdrTest FusionTest SubjectTest LooksTest SceneTest CameraChoicesTest Commands Sizes ReferenceLookTest; do
   java -cp "$classes" "studio.chatcam.local.$suite"
 done
 ```

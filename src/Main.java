@@ -166,15 +166,12 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
  void presets(){
   SharedPreferences prefs=getSharedPreferences("looks",0);
   ArrayList<String> items=new ArrayList<>(prefs.getAll().keySet());
-  Collections.sort(items);items.add(0,"＋  현재 색감 저장");
+  Collections.sort(items);items.add(0,"＋  현재 색감 저장");items.add(1,"사진에서 색감 가져오기");
   new AlertDialog.Builder(this).setTitle("내 프리셋").setItems(items.toArray(new String[0]),(dialog,index)->{
    if(index==0){
-    EditText name=new EditText(this);name.setHint("프리셋 이름");name.setSingleLine();
-    new AlertDialog.Builder(this).setTitle("색감 저장").setView(name).setPositiveButton("저장",(d,i)->{
-     String key=name.getText().toString().trim();
-     if(key.isEmpty()||prefs.contains(key)){note("새 이름을 입력해 주세요");return;}
-     logs.event("preset save");prefs.edit().putString(key,Arrays.toString(grade)).apply();note("저장했어요");
-    }).setNegativeButton("취소",null).show();
+    savePreset(grade.clone());
+   }else if(index==1){
+    pickReference();
    }else{
     String key=items.get(index);
     new AlertDialog.Builder(this).setTitle(key).setPositiveButton("적용",(d,i)->{
@@ -184,6 +181,77 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
     }).setNeutralButton("삭제",(d,i)->{logs.event("preset delete");prefs.edit().remove(key).apply();}).setNegativeButton("취소",null).show();
    }
   }).show();
+ }
+ void savePreset(int[] values){
+  SharedPreferences prefs=getSharedPreferences("looks",0);
+  EditText name=new EditText(this);name.setHint("프리셋 이름");name.setSingleLine();
+  AlertDialog dialog=new AlertDialog.Builder(this).setTitle("색감 저장").setView(name)
+   .setPositiveButton("저장",null).setNegativeButton("취소",null).show();
+  dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+   String key=name.getText().toString().trim();
+   if(key.isEmpty()||prefs.contains(key)){name.setError("새 이름을 입력해 주세요");return;}
+   logs.event("preset save");prefs.edit().putString(key,Arrays.toString(values)).apply();
+   dialog.dismiss();note("저장했어요");
+  });
+ }
+ static final int PICK_REFERENCE=27;
+ int[] referenceSource;
+ boolean readingReference;
+ void pickReference(){
+  if(readingReference)return;
+  if(!analyzer.available()){note("화면 분석 후 다시 선택해 주세요");return;}
+  referenceSource=ReferenceLook.sample(analyzer.scene);
+  Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*");
+  try{startActivityForResult(pick,PICK_REFERENCE);}
+  catch(ActivityNotFoundException e){referenceSource=null;note("사진 선택 화면을 열 수 없어요");}
+ }
+ @Override protected void onSaveInstanceState(Bundle state){
+  super.onSaveInstanceState(state);
+  state.putIntArray("referenceSource",referenceSource);
+ }
+ @Override protected void onActivityResult(int request,int result,Intent data){
+  super.onActivityResult(request,result,data);
+  if(request!=PICK_REFERENCE)return;
+  int[] source=referenceSource;referenceSource=null;
+  if(result!=RESULT_OK||data==null||data.getData()==null||source==null)return;
+  Uri uri=data.getData();
+  readingReference=true;
+  worker.execute(()->{
+   Bitmap photo=null;
+   int[] values=null;
+   try{
+    photo=ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(),uri),(decoder,info,input)->{
+     int width=info.getSize().getWidth(),height=info.getSize().getHeight();
+     float scale=Math.min(1f,256f/Math.max(width,height));
+     decoder.setTargetSize(Math.max(1,Math.round(width*scale)),Math.max(1,Math.round(height*scale)));
+     decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+     decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB));
+    });
+    int width=photo.getWidth(),height=photo.getHeight();
+    int[] pixels=new int[width*height];photo.getPixels(pixels,0,width,0,0,width,height);
+    values=ReferenceLook.match(source,new Scene(pixels,width,height));
+   }catch(IOException|RuntimeException e){
+    logs.event("reference photo decode failed");
+   }finally{if(photo!=null)photo.recycle();}
+   int[] match=values;
+   runOnUiThread(()->{
+    readingReference=false;
+    if(isDestroyed()||isFinishing())return;
+    if(match==null){note("사진을 읽을 수 없어요");return;}
+    showReference(match);
+   });
+  });
+ }
+ void showReference(int[] values){
+  StringBuilder summary=new StringBuilder();
+  for(int i=0;i<6;i++)summary.append(String.format(Locale.KOREA,"%s %+d\n",Grade.names[i],values[i]));
+  new AlertDialog.Builder(this).setTitle("사진에서 추정한 색감").setMessage(summary.toString().trim())
+   .setPositiveButton("적용",(d,i)->{
+    if(busy||comparing){note("촬영이 끝난 뒤 다시 적용해 주세요");return;}
+    analyzer.stopLive();remember();grade=values;lastTarget=-1;refresh();adjust(0,0,0,0);
+    logs.event("reference look apply");
+   }).setNeutralButton("프리셋 저장",(d,i)->savePreset(values))
+   .setNegativeButton("취소",null).show();
  }
  boolean pendingGrade;
  void updateSlider(){
@@ -289,6 +357,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
  }
  public void onCreate(Bundle b){
   super.onCreate(b);logs=Diagnostics.get(this);options=getSharedPreferences("capture",0);
+  if(b!=null)referenceSource=b.getIntArray("referenceSource");
   LinearLayout root=new LinearLayout(this);root.setOrientation(1);
   root.setBackgroundColor(0xff091214);
   root.setOnApplyWindowInsetsListener((v,i)->{

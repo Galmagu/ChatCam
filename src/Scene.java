@@ -6,6 +6,7 @@ final class Scene {
  static final int AUTO=1,GLARE=2,COLOR=3,SHADOW=4,INFO=5;
  final int[][] hist=new int[4][256];
  final int median,low,high,warm,tint,highlights,shadows;
+ final int upper,chroma;
  final double dark,white,halo,delta;
  final boolean cast;
  static int clip(int n,int a,int b){return Math.max(a,Math.min(b,n));}
@@ -14,14 +15,16 @@ final class Scene {
   return 255;
  }
  Scene(int[] rgb,int w,int h){
-  int n=w*h,d=0,c=0,edge=0,neutral=0,rb=0,green=0;
+  int n=w*h,d=0,c=0,edge=0,neutral=0,rb=0,green=0,midtones=0,color=0;
   for(int i=0;i<n;i++){
    int p=rgb[i],y=Grade.lum(p),r=p>>16&255,g=p>>8&255,b=p&255;
    hist[0][y]++;hist[1][r]++;hist[2][g]++;hist[3][b]++;
    if(y<=35)d++;
    if(y>=247)c++;
-   if(y>50&&y<220&&Math.max(r,Math.max(g,b))-Math.min(r,Math.min(g,b))<=40){
-    neutral++;rb+=b-r;green+=2*g-r-b;
+   if(y>50&&y<220){
+    int spread=Math.max(r,Math.max(g,b))-Math.min(r,Math.min(g,b));
+    midtones++;color+=spread;
+    if(spread<=40){neutral++;rb+=b-r;green+=2*g-r-b;}
    }
    // Bright shoulders around near-white cores are a proxy for glare.
    if(y>=155&&y<247&&i%w>=2&&i%w<w-2&&i>=2*w&&i<n-2*w){
@@ -30,6 +33,7 @@ final class Scene {
    }
   }
   median=percentile((n+1)/2);low=percentile(Math.max(1,n/10));high=percentile(n*99/100);
+  upper=percentile(Math.max(1,n*9/10));chroma=midtones==0?0:Math.round((float)color/midtones);
   dark=d*100./n;white=c*100./n;halo=edge*100./n;
   cast=neutral>n/8;
   warm=cast?clip(Math.round((float)rb/neutral),-28,28):0;
@@ -44,6 +48,7 @@ final class Scene {
   double k=Math.abs(now.median-old.median)>55?.8:.35;
   for(int i=0;i<4;i++)hist[i]=now.hist[i];
   median=mix(old.median,now.median,k);low=mix(old.low,now.low,k);high=mix(old.high,now.high,k);
+  upper=mix(old.upper,now.upper,k);chroma=mix(old.chroma,now.chroma,k);
   dark=old.dark+(now.dark-old.dark)*k;white=old.white+(now.white-old.white)*k;
   halo=old.halo+(now.halo-old.halo)*k;delta=old.delta+(now.delta-old.delta)*k;
   cast=now.cast;warm=mix(old.warm,now.warm,k);tint=mix(old.tint,now.tint,k);
